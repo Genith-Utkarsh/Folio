@@ -95,14 +95,12 @@ const HARNESS_HTML = `<!DOCTYPE html>
 
     const htmlDoc = buildStandaloneHtmlDocument(captured, [], {
       title,
-      sourceUrl: 'https://chatgpt.com/c/test',
-      capturedAt: '2026-12-14T12:00:00.000Z',
       hostTheme: theme,
-      theme: 'paper',
+      theme: 'crayon-cream',
+      font: 'quicksand',
       density: 'standard',
       diagramMode: 'original',
       includePrompts: false,
-      showToc: true,
       showArtifacts: true,
     });
 
@@ -120,7 +118,9 @@ const HARNESS_HTML = `<!DOCTYPE html>
       messageCount: captured.length,
       assistantStats: captured[1].stats,
       assistantHtml: captured[1].html,
-      htmlDocHasToc: htmlDoc.includes('PBFT Overview'),
+      htmlDocHasHeading: htmlDoc.includes('PBFT Overview'),
+      htmlDocHasNoToc: !htmlDoc.includes('offline-toc'),
+      htmlDocHasNoChatUrl: !htmlDoc.includes('https://chatgpt.com/c/test'),
       htmlDocHasCanvasImg: htmlDoc.includes('data:image/png;base64,'),
       htmlDocHasSvgThemeAttr: htmlDoc.includes('data-gptext-host-theme="dark"'),
       mdDoc,
@@ -214,13 +214,16 @@ test('end-to-end Chromium DOM capture, normalization, HTML export, and Markdown 
     assert.equal(report.assistantHtml.includes('viewBox="0 0 160 80"'), true);
     assert.equal(report.assistantHtml.includes('gptext-canvas-img'), true);
 
-    // HTML export verification
-    assert.equal(report.htmlDocHasToc, true);
+    // HTML export verification (no TOC, no ChatGPT URL/timestamp overhead)
+    assert.equal(report.htmlDocHasHeading, true);
+    assert.equal(report.htmlDocHasNoToc, true);
+    assert.equal(report.htmlDocHasNoChatUrl, true);
     assert.equal(report.htmlDocHasCanvasImg, true);
     assert.equal(report.htmlDocHasSvgThemeAttr, true);
 
     // Markdown export verification
     assert.match(report.mdDoc, /# Blockchain BFT Notes/);
+    assert.equal(report.mdDoc.includes('https://chatgpt.com/c/test'), false);
     assert.match(report.mdDoc, /## PBFT Overview/);
     assert.match(report.mdDoc, /\$\$\nN = 3f \+ 1\n\$\$/);
     assert.match(report.mdDoc, /\| Phase \| Quorum \|/);
@@ -651,6 +654,10 @@ test('normalizer preserves dark SVG contrast on transparent body, CSS grid cards
       <div style="background: rgb(30, 41, 59); border-radius: 10px; padding: 12px;">0.721 SOL</div>
       <div style="background: rgb(30, 41, 59); border-radius: 10px; padding: 12px;">0.738 SOL</div>
     </div>
+    <div id="flex-bars" style="display: flex; flex-direction: row; gap: 8px;">
+      <div style="background: rgb(56, 189, 248); width: 40px; height: 24px;"></div>
+      <div style="background: rgb(16, 185, 129); width: 60px; height: 24px;"></div>
+    </div>
     <iframe title="Live Chart" srcdoc="<html><body><div>Chart OK</div></body></html>"></iframe>
   </div>
   <pre id="w-out"></pre>
@@ -664,14 +671,12 @@ test('normalizer preserves dark SVG contrast on transparent body, CSS grid cards
       [],
       {
         title: 'Visual Test',
-        sourceUrl: 'https://chatgpt.com/c/test',
-        capturedAt: '2026-12-15T12:00:00.000Z',
         hostTheme: 'dark',
-        theme: 'crayon',
+        theme: 'crayon-mint',
+        font: 'quicksand',
         density: 'standard',
         diagramMode: 'original',
         includePrompts: true,
-        showToc: false,
         showArtifacts: true,
       }
     );
@@ -680,9 +685,10 @@ test('normalizer preserves dark SVG contrast on transparent body, CSS grid cards
       artifactCount: res.artifacts.length,
       hasDarkSvgTag: res.html.includes('data-gptext-host-theme="dark"'),
       hasGridStyle: res.html.includes('grid-template-columns'),
+      hasFlexStyle: res.html.includes('display: flex') && res.html.includes('height: 24px'),
       htmlDocHasInlineFrame:
         htmlDoc.includes('srcdoc="') && !htmlDoc.includes('class="gptext-artifact-placeholder"'),
-      htmlDocHasCrayonFont: htmlDoc.includes('Google Sans'),
+      htmlDocHasQuicksand: htmlDoc.includes('Quicksand'),
     });
   </script>
 </body>
@@ -746,8 +752,9 @@ test('normalizer preserves dark SVG contrast on transparent body, CSS grid cards
     assert.equal(report.artifactCount, 1);
     assert.equal(report.hasDarkSvgTag, true);
     assert.equal(report.hasGridStyle, true);
+    assert.equal(report.hasFlexStyle, true);
     assert.equal(report.htmlDocHasInlineFrame, true);
-    assert.equal(report.htmlDocHasCrayonFont, true);
+    assert.equal(report.htmlDocHasQuicksand, true);
   } finally {
     server.close();
     rmSync(userDataDir, { recursive: true, force: true });

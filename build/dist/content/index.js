@@ -283,6 +283,62 @@ function ensureFloatingButton() {
     document.body.appendChild(btn);
     fabEl = btn;
 }
+async function captureRegionSnapshot(el) {
+    const initialRect = el.getBoundingClientRect();
+    if (initialRect.width < 10 || initialRect.height < 10)
+        return null;
+    const prevToolbarDisplay = toolbarEl?.style.display || '';
+    const prevFabDisplay = fabEl?.style.display || '';
+    const checkboxes = Array.from(document.querySelectorAll('.gptext-turn-checkbox-wrap'));
+    try {
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+        if (toolbarEl)
+            toolbarEl.style.display = 'none';
+        if (fabEl)
+            fabEl.style.display = 'none';
+        checkboxes.forEach((c) => (c.style.visibility = 'hidden'));
+        await new Promise((r) => setTimeout(r, 140));
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10)
+            return null;
+        const res = await chrome.runtime.sendMessage({
+            type: 'CAPTURE_VISIBLE_TAB',
+        });
+        if (!res?.ok || !res.data)
+            return null;
+        const img = await new Promise((resolve, reject) => {
+            const i = new Image();
+            i.onload = () => resolve(i);
+            i.onerror = reject;
+            i.src = res.data;
+        });
+        const dpr = window.devicePixelRatio || 1;
+        const sx = Math.max(0, Math.round(rect.left * dpr));
+        const sy = Math.max(0, Math.round(rect.top * dpr));
+        const sw = Math.min(img.width - sx, Math.round(rect.width * dpr));
+        const sh = Math.min(img.height - sy, Math.round(rect.height * dpr));
+        if (sw < 10 || sh < 10)
+            return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = sw;
+        canvas.height = sh;
+        const ctx = canvas.getContext('2d');
+        if (!ctx)
+            return null;
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        return canvas.toDataURL('image/png');
+    }
+    catch {
+        return null;
+    }
+    finally {
+        if (toolbarEl)
+            toolbarEl.style.display = prevToolbarDisplay;
+        if (fabEl)
+            fabEl.style.display = prevFabDisplay;
+        checkboxes.forEach((c) => (c.style.visibility = ''));
+    }
+}
 async function captureAndOpenStudio(mode, messageIds) {
     if (isExporting) {
         throw new Error('Capture already in progress');
@@ -308,13 +364,13 @@ async function captureAndOpenStudio(mode, messageIds) {
         }
         const capturedMessages = [];
         for (const node of targetNodes) {
-            capturedMessages.push(await normalizeMessageNode(node, hostTheme));
+            capturedMessages.push(await normalizeMessageNode(node, hostTheme, captureRegionSnapshot));
         }
         // Collect open Canvas / Artifact side panels
         const pageArtifacts = [];
         const sidePanels = chatGPTAdapter.getSidePanels(document);
         for (const panel of sidePanels) {
-            const normalizedPanel = await normalizeElement(panel.element, hostTheme, panel.id);
+            const normalizedPanel = await normalizeElement(panel.element, hostTheme, panel.id, captureRegionSnapshot);
             pageArtifacts.push({
                 id: panel.id,
                 title: panel.title,

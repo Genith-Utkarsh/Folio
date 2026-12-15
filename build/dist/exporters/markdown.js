@@ -181,11 +181,6 @@ export function buildMarkdownDocument(messages, artifacts, options) {
     const parts = [
         `# ${options.title}`,
         '',
-        `> **Captured:** ${new Date(options.capturedAt).toLocaleString()}  `,
-        `> **Source:** ${options.sourceUrl}`,
-        '',
-        '---',
-        '',
     ];
     visibleMessages.forEach((msg, idx) => {
         if (options.includePrompts) {

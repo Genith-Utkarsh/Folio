@@ -74,16 +74,34 @@ function scrapeFrameVisualization() {
             fallbackImg.src = dataUrl;
             fallbackImg.alt = 'Canvas visualization snapshot';
             fallbackImg.style.maxWidth = '100%';
+            fallbackImg.style.height = 'auto';
             cloned.setAttribute('data-gptext-snapshot', dataUrl);
-            // Keep original canvas in live srcdoc if scripts exist, otherwise swap
-            if (!cloneDoc.querySelector('script')) {
-                cloned.replaceWith(fallbackImg);
-            }
+            cloned.replaceWith(fallbackImg);
         }
         catch {
             // ignore tainted canvas
         }
     });
+    // Inline computed SVG styles inside the iframe so diagrams stay styled offline
+    const liveSvgs = Array.from(document.querySelectorAll('svg'));
+    const clonedSvgs = Array.from(cloneDoc.querySelectorAll('svg'));
+    liveSvgs.forEach((liveSvg, idx) => {
+        const clonedSvg = clonedSvgs[idx];
+        if (!clonedSvg)
+            return;
+        const rect = liveSvg.getBoundingClientRect();
+        if (!clonedSvg.getAttribute('viewBox') && rect.width > 0 && rect.height > 0) {
+            clonedSvg.setAttribute('viewBox', `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+        }
+        clonedSvg.style.maxWidth = '100%';
+        clonedSvg.style.height = 'auto';
+    });
+    // If the frame uses external bundled scripts (which fail or reset #root waiting for postMessage offline),
+    // remove scripts so the already-rendered DOM + SVG + canvas images stay intact.
+    const hasExternalScripts = cloneDoc.querySelectorAll('script[src]').length > 0;
+    if (hasExternalScripts) {
+        cloneDoc.querySelectorAll('script').forEach((s) => s.remove());
+    }
     return {
         isTop: false,
         url: window.location.href,
@@ -128,6 +146,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         collectSandboxFrames(tabId)
             .then((artifacts) => sendResponse({ ok: true, data: artifacts }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+    }
+    if (message.type === 'CAPTURE_VISIBLE_TAB') {
+        chrome.tabs
+            .captureVisibleTab(sender.tab?.windowId, { format: 'png' })
+            .then((dataUrl) => sendResponse({ ok: true, data: dataUrl }))
             .catch((err) => sendResponse({ ok: false, error: String(err) }));
         return true;
     }

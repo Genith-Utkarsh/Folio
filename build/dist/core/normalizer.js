@@ -1,4 +1,4 @@
-const SVG_PAINT_TAGS = 'svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan';
+const SVG_PAINT_TAGS = 'svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan, foreignObject';
 const NOISE_SELECTORS = [
     '.gptext-turn-checkbox-wrap',
     '.gptext-toolbar',
@@ -105,6 +105,30 @@ function inlineSvgStyles(liveSvg, clonedSvg, hostTheme) {
             else if (prop === 'fill' && val === 'none') {
                 cloned.style.setProperty('fill', 'none');
             }
+        }
+    }
+    // Inline HTML styles inside <foreignObject> (used by Mermaid & rich SVG diagram labels)
+    const liveForeignEls = Array.from(liveSvg.querySelectorAll('foreignObject *'));
+    const clonedForeignEls = Array.from(clonedSvg.querySelectorAll('foreignObject *'));
+    for (let i = 0; i < liveForeignEls.length; i++) {
+        const liveHtml = liveForeignEls[i];
+        const clonedHtml = clonedForeignEls[i];
+        if (!liveHtml || !clonedHtml)
+            continue;
+        const cs = view.getComputedStyle(liveHtml);
+        clonedHtml.style.color = cs.color;
+        clonedHtml.style.fontFamily = cs.fontFamily;
+        clonedHtml.style.fontSize = cs.fontSize;
+        clonedHtml.style.fontWeight = cs.fontWeight;
+        clonedHtml.style.textAlign = cs.textAlign;
+        clonedHtml.style.lineHeight = cs.lineHeight;
+        if (cs.backgroundColor && cs.backgroundColor !== 'transparent' && cs.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+            clonedHtml.style.backgroundColor = cs.backgroundColor;
+        }
+        if (cs.display === 'flex' || cs.display === 'inline-flex') {
+            clonedHtml.style.display = cs.display;
+            clonedHtml.style.alignItems = cs.alignItems;
+            clonedHtml.style.justifyContent = cs.justifyContent;
         }
     }
 }
@@ -256,6 +280,13 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         const role = live.getAttribute('role') || '';
         const isAriaTable = role === 'table' || role === 'row' || role === 'cell' || role === 'columnheader';
         const isGrid = cs.display === 'grid' || cs.display === 'inline-grid';
+        const isFlexVisual = (cs.display === 'flex' || cs.display === 'inline-flex') &&
+            live.children.length >= 2 &&
+            !live.querySelector('h1, h2, h3, p + p') &&
+            (parseFloat(cs.gap) > 0 ||
+                parseFloat(cs.borderTopWidth) > 0 ||
+                parseColorLuminance(cs.backgroundColor) !== null ||
+                Boolean(live.querySelector('svg, canvas, [role="progressbar"]')));
         const bgLum = parseColorLuminance(cs.backgroundColor);
         const hasCardBox = bgLum !== null &&
             parseFloat(cs.borderRadius) >= 4 &&
@@ -263,7 +294,7 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         const isStyledEmptyBar = live.children.length === 0 &&
             !(live.textContent || '').trim() &&
             (bgLum !== null || parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0);
-        if (!isAriaTable && !isGrid && !hasCardBox && !isStyledEmptyBar) {
+        if (!isAriaTable && !isGrid && !isFlexVisual && !hasCardBox && !isStyledEmptyBar) {
             continue;
         }
         cloned.setAttribute('data-gptext-visual', '1');
@@ -272,6 +303,14 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
             cloned.style.gridTemplateColumns = cs.gridTemplateColumns;
             cloned.style.gap = cs.gap;
             cloned.style.alignItems = cs.alignItems;
+        }
+        if (isFlexVisual) {
+            cloned.style.display = cs.display;
+            cloned.style.flexDirection = cs.flexDirection;
+            cloned.style.flexWrap = cs.flexWrap;
+            cloned.style.gap = cs.gap;
+            cloned.style.alignItems = cs.alignItems;
+            cloned.style.justifyContent = cs.justifyContent;
         }
         if (isAriaTable) {
             cloned.style.display = cs.display;
@@ -401,7 +440,25 @@ function stripNoise(root) {
         }
     }
 }
-export async function normalizeElement(liveEl, hostTheme, idPrefix) {
+function isCanvasBlank(canvas) {
+    try {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx)
+            return false; // WebGL canvas: cannot inspect easily via 2D getImageData
+        const w = Math.min(canvas.width, 64);
+        const h = Math.min(canvas.height, 64);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        for (let i = 3; i < data.length; i += 16) {
+            if (data[i] !== 0)
+                return false;
+        }
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+export async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnapshot) {
     const clone = liveEl.cloneNode(true);
     const artifacts = [];
     // 0. Snapshot computed layout & card colors on custom HTML visualizations/grids
@@ -411,17 +468,29 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix) {
     const liveCanvases = Array.from(liveEl.querySelectorAll('canvas'));
     const clonedCanvases = Array.from(clone.querySelectorAll('canvas'));
     let canvasCount = 0;
-    liveCanvases.forEach((liveCanvas, idx) => {
+    for (let idx = 0; idx < liveCanvases.length; idx++) {
+        const liveCanvas = liveCanvases[idx];
         const clonedCanvas = clonedCanvases[idx];
         if (!clonedCanvas)
-            return;
+            continue;
         if (liveCanvas.width === 0 || liveCanvas.height === 0) {
             clonedCanvas.remove();
-            return;
+            continue;
         }
         canvasCount++;
+        let dataUrl = null;
         try {
-            const dataUrl = liveCanvas.toDataURL('image/png');
+            if (!isCanvasBlank(liveCanvas)) {
+                dataUrl = liveCanvas.toDataURL('image/png');
+            }
+        }
+        catch {
+            dataUrl = null;
+        }
+        if (!dataUrl && captureSnapshot) {
+            dataUrl = await captureSnapshot(liveCanvas);
+        }
+        if (dataUrl) {
             const img = clone.ownerDocument.createElement('img');
             img.className = 'gptext-canvas-img';
             img.src = dataUrl;
@@ -430,13 +499,13 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix) {
             img.style.height = 'auto';
             clonedCanvas.replaceWith(img);
         }
-        catch {
+        else {
             const note = clone.ownerDocument.createElement('div');
             note.className = 'gptext-artifact-placeholder';
-            note.textContent = '[Canvas visualization could not be rasterized due to cross-origin restrictions]';
+            note.textContent = '[Canvas visualization could not be rasterized]';
             clonedCanvas.replaceWith(note);
         }
-    });
+    }
     // 2. Inline computed styles on live SVGs (excluding tiny UI icons inside buttons)
     const liveSvgs = Array.from(liveEl.querySelectorAll('svg'));
     const clonedSvgs = Array.from(clone.querySelectorAll('svg'));
@@ -469,13 +538,14 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix) {
         svgCount++;
         inlineSvgStyles(liveSvg, clonedSvg, hostTheme);
     });
-    // 3. Handle inline iframes (same-origin / srcdoc)
+    // 3. Handle inline iframes (same-origin / srcdoc / screenshot fallback)
     const liveIframes = Array.from(liveEl.querySelectorAll('iframe'));
     const clonedIframes = Array.from(clone.querySelectorAll('iframe'));
-    liveIframes.forEach((liveFrame, idx) => {
+    for (let idx = 0; idx < liveIframes.length; idx++) {
+        const liveFrame = liveIframes[idx];
         const clonedFrame = clonedIframes[idx];
         if (!clonedFrame)
-            return;
+            continue;
         let srcdoc = liveFrame.getAttribute('srcdoc') || '';
         if (!srcdoc) {
             try {
@@ -484,18 +554,25 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix) {
                 }
             }
             catch {
-                // Cross-origin frame: collected separately by background script
+                // Cross-origin frame: collected separately by background script or screenshot fallback
             }
         }
         const artifactId = `${idPrefix}-iframe-${idx + 1}`;
-        const title = liveFrame.title || `Interactive Widget ${idx + 1}`;
+        const title = liveFrame.title || `Interactive Visualization ${idx + 1}`;
         const frameSrc = liveFrame.src || '';
-        if (srcdoc || /^https?:\/\//i.test(frameSrc)) {
+        let previewDataUrl;
+        if (captureSnapshot) {
+            const snap = await captureSnapshot(liveFrame);
+            if (snap)
+                previewDataUrl = snap;
+        }
+        if (srcdoc || /^https?:\/\//i.test(frameSrc) || previewDataUrl) {
             artifacts.push({
                 id: artifactId,
                 title,
                 kind: 'html-iframe',
                 srcdoc: srcdoc || undefined,
+                previewDataUrl,
                 sourceUrl: frameSrc || undefined,
             });
         }
@@ -507,9 +584,11 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix) {
         }
         placeholder.textContent = srcdoc
             ? `Interactive Visualization: ${title}`
-            : `Embedded Visualization: ${title}`;
+            : previewDataUrl
+                ? `Visualization Snapshot: ${title}`
+                : `Embedded Visualization: ${title}`;
         clonedFrame.replaceWith(placeholder);
-    });
+    }
     // 4. Strip chat buttons/noise, then normalize math, code blocks, and images
     stripNoise(clone);
     const mathBlocks = normalizeMathBlocks(clone);
@@ -530,8 +609,8 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix) {
         artifacts,
     };
 }
-export async function normalizeMessageNode(node, hostTheme) {
-    const result = await normalizeElement(node.contentElement, hostTheme, node.id);
+export async function normalizeMessageNode(node, hostTheme, captureSnapshot) {
+    const result = await normalizeElement(node.contentElement, hostTheme, node.id, captureSnapshot);
     return {
         id: node.id,
         index: node.index,

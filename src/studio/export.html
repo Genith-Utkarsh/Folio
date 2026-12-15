@@ -6,7 +6,12 @@
     <title>ChatNote Studio — Export</title>
     <link rel="stylesheet" href="./studio.css" />
   </head>
-  <body data-theme="crayon" data-density="standard" data-diagram-mode="original">
+  <body
+    data-theme="crayon-cream"
+    data-font="quicksand"
+    data-density="standard"
+    data-diagram-mode="original"
+  >
     <header class="studio-bar no-print">
       <div class="studio-bar-left">
         <span class="studio-logo">ChatNote Studio</span>
@@ -20,13 +25,29 @@
 
       <div class="studio-bar-controls">
         <label class="ctrl-group">
-          <span>Theme</span>
+          <span>Crayon Theme</span>
           <select id="theme-select">
-            <option value="crayon" selected>Crayon Sketchbook</option>
-            <option value="paper">Paper Light</option>
-            <option value="sepia">Warm Sepia</option>
-            <option value="dark">Midnight Dark</option>
+            <option value="crayon-cream" selected>Warm Sketchbook</option>
+            <option value="crayon-mint">Mint Notebook</option>
+            <option value="crayon-lavender">Lavender Sketch</option>
+            <option value="crayon-peach">Peach &amp; Honey</option>
+            <option value="crayon-chalk">Chalkboard (Dark)</option>
           </select>
+        </label>
+
+        <label class="ctrl-group">
+          <span>Font</span>
+          <select id="font-select">
+            <option value="quicksand" selected>Quicksand (Rounded)</option>
+            <option value="google-sans">Google Sans / Inter</option>
+            <option value="handwritten">Handwritten Crayon</option>
+            <option value="custom" id="custom-font-option" hidden>Custom Font</option>
+          </select>
+        </label>
+
+        <label class="upload-font-btn" title="Load downloaded .ttf / .otf / .woff2 font (e.g. FontSpace opg90)">
+          <input id="font-file-input" type="file" accept=".ttf,.otf,.woff,.woff2" hidden />
+          <span>+ Font</span>
         </label>
 
         <label class="ctrl-group">
@@ -51,11 +72,6 @@
         </label>
 
         <label class="ctrl-check">
-          <input id="toggle-toc" type="checkbox" checked />
-          <span>TOC</span>
-        </label>
-
-        <label class="ctrl-check">
           <input id="toggle-md-visuals" type="checkbox" checked />
           <span>MD Visuals</span>
         </label>
@@ -70,7 +86,6 @@
     </header>
 
     <div class="studio-layout">
-      <aside id="studio-toc" class="studio-toc no-print"></aside>
       <main id="studio-preview" class="studio-preview">
         <div class="loading-state">Loading captured notes…</div>
       </main>

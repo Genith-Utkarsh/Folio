@@ -66,11 +66,15 @@ test('html exporter helpers escape HTML, slugify filenames, and include print CS
   assert.equal(slugifyFilename('Blockchain Consensus: BFT & PoS!'), 'blockchain-consensus-bft-pos');
   assert.equal(slugifyFilename('   '), 'chatgpt-notes');
 
-  const css = buildDocumentCss();
+  const css = buildDocumentCss('data:font/woff2;base64,AAAA');
   assert.match(css, /@media print/);
   assert.match(css, /break-inside:\s*avoid/);
-  assert.match(css, /data-theme="dark"/);
-  assert.match(css, /data-theme="crayon"/);
+  assert.match(css, /data-theme="crayon-cream"/);
+  assert.match(css, /data-theme="crayon-mint"/);
+  assert.match(css, /data-theme="crayon-lavender"/);
+  assert.match(css, /data-theme="crayon-peach"/);
+  assert.match(css, /data-theme="crayon-chalk"/);
+  assert.match(css, /CrayonCustomFont/);
 });
 
 test('ChatGPTAdapter matches chatgpt domains only', async () => {

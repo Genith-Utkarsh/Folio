@@ -381,7 +381,7 @@ class ChatGPTAdapter {
 }
 const chatGPTAdapter = new ChatGPTAdapter();
 
-const SVG_PAINT_TAGS = 'svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan';
+const SVG_PAINT_TAGS = 'svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan, foreignObject';
 const NOISE_SELECTORS = [
     '.gptext-turn-checkbox-wrap',
     '.gptext-toolbar',
@@ -488,6 +488,30 @@ function inlineSvgStyles(liveSvg, clonedSvg, hostTheme) {
             else if (prop === 'fill' && val === 'none') {
                 cloned.style.setProperty('fill', 'none');
             }
+        }
+    }
+    // Inline HTML styles inside <foreignObject> (used by Mermaid & rich SVG diagram labels)
+    const liveForeignEls = Array.from(liveSvg.querySelectorAll('foreignObject *'));
+    const clonedForeignEls = Array.from(clonedSvg.querySelectorAll('foreignObject *'));
+    for (let i = 0; i < liveForeignEls.length; i++) {
+        const liveHtml = liveForeignEls[i];
+        const clonedHtml = clonedForeignEls[i];
+        if (!liveHtml || !clonedHtml)
+            continue;
+        const cs = view.getComputedStyle(liveHtml);
+        clonedHtml.style.color = cs.color;
+        clonedHtml.style.fontFamily = cs.fontFamily;
+        clonedHtml.style.fontSize = cs.fontSize;
+        clonedHtml.style.fontWeight = cs.fontWeight;
+        clonedHtml.style.textAlign = cs.textAlign;
+        clonedHtml.style.lineHeight = cs.lineHeight;
+        if (cs.backgroundColor && cs.backgroundColor !== 'transparent' && cs.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+            clonedHtml.style.backgroundColor = cs.backgroundColor;
+        }
+        if (cs.display === 'flex' || cs.display === 'inline-flex') {
+            clonedHtml.style.display = cs.display;
+            clonedHtml.style.alignItems = cs.alignItems;
+            clonedHtml.style.justifyContent = cs.justifyContent;
         }
     }
 }
@@ -639,6 +663,13 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         const role = live.getAttribute('role') || '';
         const isAriaTable = role === 'table' || role === 'row' || role === 'cell' || role === 'columnheader';
         const isGrid = cs.display === 'grid' || cs.display === 'inline-grid';
+        const isFlexVisual = (cs.display === 'flex' || cs.display === 'inline-flex') &&
+            live.children.length >= 2 &&
+            !live.querySelector('h1, h2, h3, p + p') &&
+            (parseFloat(cs.gap) > 0 ||
+                parseFloat(cs.borderTopWidth) > 0 ||
+                parseColorLuminance(cs.backgroundColor) !== null ||
+                Boolean(live.querySelector('svg, canvas, [role="progressbar"]')));
         const bgLum = parseColorLuminance(cs.backgroundColor);
         const hasCardBox = bgLum !== null &&
             parseFloat(cs.borderRadius) >= 4 &&
@@ -646,7 +677,7 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         const isStyledEmptyBar = live.children.length === 0 &&
             !(live.textContent || '').trim() &&
             (bgLum !== null || parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0);
-        if (!isAriaTable && !isGrid && !hasCardBox && !isStyledEmptyBar) {
+        if (!isAriaTable && !isGrid && !isFlexVisual && !hasCardBox && !isStyledEmptyBar) {
             continue;
         }
         cloned.setAttribute('data-gptext-visual', '1');
@@ -655,6 +686,14 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
             cloned.style.gridTemplateColumns = cs.gridTemplateColumns;
             cloned.style.gap = cs.gap;
             cloned.style.alignItems = cs.alignItems;
+        }
+        if (isFlexVisual) {
+            cloned.style.display = cs.display;
+            cloned.style.flexDirection = cs.flexDirection;
+            cloned.style.flexWrap = cs.flexWrap;
+            cloned.style.gap = cs.gap;
+            cloned.style.alignItems = cs.alignItems;
+            cloned.style.justifyContent = cs.justifyContent;
         }
         if (isAriaTable) {
             cloned.style.display = cs.display;
@@ -784,7 +823,25 @@ function stripNoise(root) {
         }
     }
 }
-async function normalizeElement(liveEl, hostTheme, idPrefix) {
+function isCanvasBlank(canvas) {
+    try {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx)
+            return false; // WebGL canvas: cannot inspect easily via 2D getImageData
+        const w = Math.min(canvas.width, 64);
+        const h = Math.min(canvas.height, 64);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        for (let i = 3; i < data.length; i += 16) {
+            if (data[i] !== 0)
+                return false;
+        }
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnapshot) {
     const clone = liveEl.cloneNode(true);
     const artifacts = [];
     // 0. Snapshot computed layout & card colors on custom HTML visualizations/grids
@@ -794,17 +851,29 @@ async function normalizeElement(liveEl, hostTheme, idPrefix) {
     const liveCanvases = Array.from(liveEl.querySelectorAll('canvas'));
     const clonedCanvases = Array.from(clone.querySelectorAll('canvas'));
     let canvasCount = 0;
-    liveCanvases.forEach((liveCanvas, idx) => {
+    for (let idx = 0; idx < liveCanvases.length; idx++) {
+        const liveCanvas = liveCanvases[idx];
         const clonedCanvas = clonedCanvases[idx];
         if (!clonedCanvas)
-            return;
+            continue;
         if (liveCanvas.width === 0 || liveCanvas.height === 0) {
             clonedCanvas.remove();
-            return;
+            continue;
         }
         canvasCount++;
+        let dataUrl = null;
         try {
-            const dataUrl = liveCanvas.toDataURL('image/png');
+            if (!isCanvasBlank(liveCanvas)) {
+                dataUrl = liveCanvas.toDataURL('image/png');
+            }
+        }
+        catch {
+            dataUrl = null;
+        }
+        if (!dataUrl && captureSnapshot) {
+            dataUrl = await captureSnapshot(liveCanvas);
+        }
+        if (dataUrl) {
             const img = clone.ownerDocument.createElement('img');
             img.className = 'gptext-canvas-img';
             img.src = dataUrl;
@@ -813,13 +882,13 @@ async function normalizeElement(liveEl, hostTheme, idPrefix) {
             img.style.height = 'auto';
             clonedCanvas.replaceWith(img);
         }
-        catch {
+        else {
             const note = clone.ownerDocument.createElement('div');
             note.className = 'gptext-artifact-placeholder';
-            note.textContent = '[Canvas visualization could not be rasterized due to cross-origin restrictions]';
+            note.textContent = '[Canvas visualization could not be rasterized]';
             clonedCanvas.replaceWith(note);
         }
-    });
+    }
     // 2. Inline computed styles on live SVGs (excluding tiny UI icons inside buttons)
     const liveSvgs = Array.from(liveEl.querySelectorAll('svg'));
     const clonedSvgs = Array.from(clone.querySelectorAll('svg'));
@@ -852,13 +921,14 @@ async function normalizeElement(liveEl, hostTheme, idPrefix) {
         svgCount++;
         inlineSvgStyles(liveSvg, clonedSvg, hostTheme);
     });
-    // 3. Handle inline iframes (same-origin / srcdoc)
+    // 3. Handle inline iframes (same-origin / srcdoc / screenshot fallback)
     const liveIframes = Array.from(liveEl.querySelectorAll('iframe'));
     const clonedIframes = Array.from(clone.querySelectorAll('iframe'));
-    liveIframes.forEach((liveFrame, idx) => {
+    for (let idx = 0; idx < liveIframes.length; idx++) {
+        const liveFrame = liveIframes[idx];
         const clonedFrame = clonedIframes[idx];
         if (!clonedFrame)
-            return;
+            continue;
         let srcdoc = liveFrame.getAttribute('srcdoc') || '';
         if (!srcdoc) {
             try {
@@ -867,18 +937,25 @@ async function normalizeElement(liveEl, hostTheme, idPrefix) {
                 }
             }
             catch {
-                // Cross-origin frame: collected separately by background script
+                // Cross-origin frame: collected separately by background script or screenshot fallback
             }
         }
         const artifactId = `${idPrefix}-iframe-${idx + 1}`;
-        const title = liveFrame.title || `Interactive Widget ${idx + 1}`;
+        const title = liveFrame.title || `Interactive Visualization ${idx + 1}`;
         const frameSrc = liveFrame.src || '';
-        if (srcdoc || /^https?:\/\//i.test(frameSrc)) {
+        let previewDataUrl;
+        if (captureSnapshot) {
+            const snap = await captureSnapshot(liveFrame);
+            if (snap)
+                previewDataUrl = snap;
+        }
+        if (srcdoc || /^https?:\/\//i.test(frameSrc) || previewDataUrl) {
             artifacts.push({
                 id: artifactId,
                 title,
                 kind: 'html-iframe',
                 srcdoc: srcdoc || undefined,
+                previewDataUrl,
                 sourceUrl: frameSrc || undefined,
             });
         }
@@ -890,9 +967,11 @@ async function normalizeElement(liveEl, hostTheme, idPrefix) {
         }
         placeholder.textContent = srcdoc
             ? `Interactive Visualization: ${title}`
-            : `Embedded Visualization: ${title}`;
+            : previewDataUrl
+                ? `Visualization Snapshot: ${title}`
+                : `Embedded Visualization: ${title}`;
         clonedFrame.replaceWith(placeholder);
-    });
+    }
     // 4. Strip chat buttons/noise, then normalize math, code blocks, and images
     stripNoise(clone);
     const mathBlocks = normalizeMathBlocks(clone);
@@ -913,8 +992,8 @@ async function normalizeElement(liveEl, hostTheme, idPrefix) {
         artifacts,
     };
 }
-async function normalizeMessageNode(node, hostTheme) {
-    const result = await normalizeElement(node.contentElement, hostTheme, node.id);
+async function normalizeMessageNode(node, hostTheme, captureSnapshot) {
+    const result = await normalizeElement(node.contentElement, hostTheme, node.id, captureSnapshot);
     return {
         id: node.id,
         index: node.index,
@@ -1211,6 +1290,62 @@ function ensureFloatingButton() {
     document.body.appendChild(btn);
     fabEl = btn;
 }
+async function captureRegionSnapshot(el) {
+    const initialRect = el.getBoundingClientRect();
+    if (initialRect.width < 10 || initialRect.height < 10)
+        return null;
+    const prevToolbarDisplay = toolbarEl?.style.display || '';
+    const prevFabDisplay = fabEl?.style.display || '';
+    const checkboxes = Array.from(document.querySelectorAll('.gptext-turn-checkbox-wrap'));
+    try {
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+        if (toolbarEl)
+            toolbarEl.style.display = 'none';
+        if (fabEl)
+            fabEl.style.display = 'none';
+        checkboxes.forEach((c) => (c.style.visibility = 'hidden'));
+        await new Promise((r) => setTimeout(r, 140));
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10)
+            return null;
+        const res = await chrome.runtime.sendMessage({
+            type: 'CAPTURE_VISIBLE_TAB',
+        });
+        if (!res?.ok || !res.data)
+            return null;
+        const img = await new Promise((resolve, reject) => {
+            const i = new Image();
+            i.onload = () => resolve(i);
+            i.onerror = reject;
+            i.src = res.data;
+        });
+        const dpr = window.devicePixelRatio || 1;
+        const sx = Math.max(0, Math.round(rect.left * dpr));
+        const sy = Math.max(0, Math.round(rect.top * dpr));
+        const sw = Math.min(img.width - sx, Math.round(rect.width * dpr));
+        const sh = Math.min(img.height - sy, Math.round(rect.height * dpr));
+        if (sw < 10 || sh < 10)
+            return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = sw;
+        canvas.height = sh;
+        const ctx = canvas.getContext('2d');
+        if (!ctx)
+            return null;
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        return canvas.toDataURL('image/png');
+    }
+    catch {
+        return null;
+    }
+    finally {
+        if (toolbarEl)
+            toolbarEl.style.display = prevToolbarDisplay;
+        if (fabEl)
+            fabEl.style.display = prevFabDisplay;
+        checkboxes.forEach((c) => (c.style.visibility = ''));
+    }
+}
 async function captureAndOpenStudio(mode, messageIds) {
     if (isExporting) {
         throw new Error('Capture already in progress');
@@ -1236,13 +1371,13 @@ async function captureAndOpenStudio(mode, messageIds) {
         }
         const capturedMessages = [];
         for (const node of targetNodes) {
-            capturedMessages.push(await normalizeMessageNode(node, hostTheme));
+            capturedMessages.push(await normalizeMessageNode(node, hostTheme, captureRegionSnapshot));
         }
         // Collect open Canvas / Artifact side panels
         const pageArtifacts = [];
         const sidePanels = chatGPTAdapter.getSidePanels(document);
         for (const panel of sidePanels) {
-            const normalizedPanel = await normalizeElement(panel.element, hostTheme, panel.id);
+            const normalizedPanel = await normalizeElement(panel.element, hostTheme, panel.id, captureRegionSnapshot);
             pageArtifacts.push({
                 id: panel.id,
                 title: panel.title,
