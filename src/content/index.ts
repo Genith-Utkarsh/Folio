@@ -124,7 +124,7 @@ function setToolbarStatus(msg: string | null, showDebugButton = false): void {
       dbg.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         const dump = collectDomDiagnostics();
-        console.info('[ChatNote Studio] DOM Diagnostics:\n', dump);
+        console.info('[Folio] DOM Diagnostics:\n', dump);
         try {
           await navigator.clipboard.writeText(dump);
           dbg.textContent = 'Copied!';
@@ -261,7 +261,7 @@ function ensureToolbar(): void {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error('[ChatNote Studio] Toolbar action failed:', err);
+      console.error('[Folio] Toolbar action failed:', err);
       setToolbarStatus(`Export error: ${msg}`);
     }
   });
@@ -298,14 +298,37 @@ function ensureFloatingButton(): void {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'gptext-fab';
-  btn.title = 'Open ChatNote Studio selection mode';
-  btn.innerHTML = `<span class="gptext-fab-dot"></span><span>Export Notes</span>`;
+  btn.title = 'Open Folio selection mode';
+  btn.innerHTML = `<span class="gptext-fab-dot"></span><span>Folio • Export</span>`;
   btn.addEventListener('click', () => {
     setSelectionMode(true);
   });
 
   document.body.appendChild(btn);
   fabEl = btn;
+}
+
+async function fetchFrameHtmlFromBg(url: string): Promise<string | null> {
+  try {
+    const res = await chrome.runtime.sendMessage<RuntimeRequest, RuntimeResponse<string | null>>({
+      type: 'FETCH_FRAME_HTML',
+      url,
+    });
+    return res?.ok ? res.data ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+function createCachedSnapshotter(): (el: HTMLElement) => Promise<string | null> {
+  const cache = new WeakMap<HTMLElement, string>();
+  return async (el: HTMLElement) => {
+    const hit = cache.get(el);
+    if (hit) return hit;
+    const snap = await captureRegionSnapshot(el);
+    if (snap) cache.set(el, snap);
+    return snap;
+  };
 }
 
 async function captureRegionSnapshot(el: HTMLElement): Promise<string | null> {
@@ -425,6 +448,13 @@ function messageRichness(msg: CapturedMessage): number {
   );
 }
 
+function liveNodeSignature(node: MessageNode): string {
+  const el = node.contentElement;
+  const textLen = (el.textContent || '').trim().length;
+  const visuals = el.querySelectorAll('svg, canvas, iframe, table, img').length;
+  return `${textLen}:${visuals}`;
+}
+
 async function autoCaptureThread(
   mode: 'all' | 'assistant'
 ): Promise<{ captureId: string; messageCount: number }> {
@@ -440,7 +470,7 @@ async function autoCaptureThread(
   progressPill.className = 'gptext-progress-pill';
   progressPill.innerHTML = `
     <span class="gptext-progress-dot"></span>
-    <span class="gptext-progress-text">Preparing auto-capture…</span>
+    <span class="gptext-progress-text">Folio: Preparing auto-capture…</span>
     <button type="button" class="gptext-btn" data-p-action="finish">Export Now</button>
     <button type="button" class="gptext-btn" data-p-action="cancel">Cancel</button>
   `;
@@ -464,34 +494,36 @@ async function autoCaptureThread(
 
   try {
     // Wait briefly if the page just reloaded and ChatGPT is still mounting messages
-    for (let waitIdx = 0; waitIdx < 16; waitIdx++) {
+    for (let waitIdx = 0; waitIdx < 24; waitIdx++) {
       if (cancelled) throw new Error('Auto-capture cancelled');
       if (chatGPTAdapter.getMessages(document).length > 0) break;
-      setProgress('Waiting for ChatGPT thread to load…');
-      await new Promise((r) => setTimeout(r, 400));
+      setProgress('Folio: Waiting for ChatGPT thread…');
+      await new Promise((r) => setTimeout(r, 220));
     }
 
     const hostTheme = chatGPTAdapter.detectTheme(document);
     const scroller = findScrollableContainer();
     const originalScrollTop = scroller.scrollTop;
+    const snapshotter = createCachedSnapshotter();
 
     const capturedMap = new Map<string, CapturedMessage>();
+    const signatureMap = new Map<string, string>();
     const orderedKeys: string[] = [];
 
     // Scroll to very top first
     scroller.scrollTo({ top: 0, behavior: 'auto' });
-    await new Promise((r) => setTimeout(r, 450));
+    await new Promise((r) => setTimeout(r, 220));
 
     const maxScroll = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    const stepSize = Math.max(260, Math.round((scroller.clientHeight || window.innerHeight) * 0.72));
+    const stepSize = Math.max(360, Math.round((scroller.clientHeight || window.innerHeight) * 0.88));
 
     let currentTop = 0;
     let safetySteps = 0;
 
-    while (!cancelled && !finishEarly && safetySteps < 180) {
+    while (!cancelled && !finishEarly && safetySteps < 200) {
       safetySteps++;
       scroller.scrollTo({ top: currentTop, behavior: 'auto' });
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 110));
 
       const allVisible = chatGPTAdapter.getMessages(document).filter((node) => {
         const rect = node.turnElement.getBoundingClientRect();
@@ -501,30 +533,46 @@ async function autoCaptureThread(
       const targetNodes =
         mode === 'assistant' ? allVisible.filter((n) => n.role === 'assistant') : allVisible;
 
-      const hasRichVisuals = targetNodes.some((n) =>
-        Boolean(n.contentElement.querySelector('svg, canvas, iframe, table, img'))
-      );
+      const nodesToCapture = targetNodes.filter((n) => {
+        const key = stableNodeKey(n);
+        return signatureMap.get(key) !== liveNodeSignature(n);
+      });
 
-      if (hasRichVisuals) {
-        setProgress(`Waiting for diagrams/tables to render… (${capturedMap.size} captured)`);
-        await waitForVisibleMedia(targetNodes, 1000);
-        await new Promise((r) => setTimeout(r, 600));
+      if (nodesToCapture.length > 0) {
+        const hasRichVisuals = nodesToCapture.some((n) =>
+          Boolean(n.contentElement.querySelector('svg, canvas, iframe, table, img'))
+        );
+
+        if (hasRichVisuals) {
+          setProgress(`Folio: Capturing diagrams & visuals… (${capturedMap.size} blocks)`);
+          await waitForVisibleMedia(nodesToCapture, 750);
+          await new Promise((r) => setTimeout(r, 340));
+        } else {
+          const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
+          setProgress(`Folio: Capturing… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
+        }
+
+        for (const node of nodesToCapture) {
+          if (cancelled || finishEarly) break;
+          const key = stableNodeKey(node);
+          const normalized = await normalizeMessageNode(
+            node,
+            hostTheme,
+            snapshotter,
+            fetchFrameHtmlFromBg
+          );
+          const existing = capturedMap.get(key);
+          signatureMap.set(key, liveNodeSignature(node));
+          if (!existing) {
+            orderedKeys.push(key);
+            capturedMap.set(key, normalized);
+          } else if (messageRichness(normalized) >= messageRichness(existing)) {
+            capturedMap.set(key, { ...normalized, index: existing.index });
+          }
+        }
       } else {
         const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
-        setProgress(`Scrolling & capturing… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
-      }
-
-      for (const node of targetNodes) {
-        if (cancelled || finishEarly) break;
-        const key = stableNodeKey(node);
-        const normalized = await normalizeMessageNode(node, hostTheme, captureRegionSnapshot);
-        const existing = capturedMap.get(key);
-        if (!existing) {
-          orderedKeys.push(key);
-          capturedMap.set(key, normalized);
-        } else if (messageRichness(normalized) > messageRichness(existing)) {
-          capturedMap.set(key, { ...normalized, index: existing.index });
-        }
+        setProgress(`Folio: Scanning… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
       }
 
       const endTop = maxScroll();
@@ -550,7 +598,7 @@ async function autoCaptureThread(
       throw new Error('No messages found during auto-capture.');
     }
 
-    setProgress('Finalizing visualizations & opening Studio…');
+    setProgress('Folio: Packaging dynamic visuals & opening Studio…');
     const pageArtifacts: CapturedArtifact[] = [];
     const sidePanels = chatGPTAdapter.getSidePanels(document);
     for (const panel of sidePanels) {
@@ -558,7 +606,8 @@ async function autoCaptureThread(
         panel.element,
         hostTheme,
         panel.id,
-        captureRegionSnapshot
+        snapshotter,
+        fetchFrameHtmlFromBg
       );
       pageArtifacts.push({
         id: panel.id,
@@ -599,7 +648,7 @@ async function autoCaptureThread(
       captureId,
     });
     if (!openRes?.ok) {
-      throw new Error(openRes?.error || 'Could not open Export Studio tab.');
+      throw new Error(openRes?.error || 'Could not open Folio Studio tab.');
     }
 
     if (selectionMode) {
@@ -645,9 +694,12 @@ async function captureAndOpenStudio(
       throw new Error('No messages found to export on this page.');
     }
 
+    const snapshotter = createCachedSnapshotter();
     const capturedMessages: CapturedMessage[] = [];
     for (const node of targetNodes) {
-      capturedMessages.push(await normalizeMessageNode(node, hostTheme, captureRegionSnapshot));
+      capturedMessages.push(
+        await normalizeMessageNode(node, hostTheme, snapshotter, fetchFrameHtmlFromBg)
+      );
     }
 
     // Collect open Canvas / Artifact side panels
@@ -658,7 +710,8 @@ async function captureAndOpenStudio(
         panel.element,
         hostTheme,
         panel.id,
-        captureRegionSnapshot
+        snapshotter,
+        fetchFrameHtmlFromBg
       );
       pageArtifacts.push({
         id: panel.id,

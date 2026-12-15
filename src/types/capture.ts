@@ -65,6 +65,7 @@ export type RuntimeRequest =
   | { type: 'AUTO_CAPTURE_THREAD'; mode: 'all' | 'assistant' }
   | { type: 'RELOAD_AND_AUTO_CAPTURE'; tabId: number; mode: 'all' | 'assistant' }
   | { type: 'COLLECT_SANDBOX_FRAMES'; tabId?: number }
+  | { type: 'FETCH_FRAME_HTML'; url: string }
   | { type: 'CAPTURE_VISIBLE_TAB' }
   | { type: 'OPEN_STUDIO'; captureId: string };
 

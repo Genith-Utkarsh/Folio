@@ -1,8 +1,8 @@
 {
-  "name": "gptext",
+  "name": "folio",
   "version": "0.1.0",
   "private": true,
-  "description": "Export ChatGPT notes, math, tables, diagrams, and visualizations to clean PDF, self-contained HTML, and Markdown.",
+  "description": "Folio — Export ChatGPT notes, math, tables, diagrams, and interactive visualizations to clean PDF, offline HTML, and Markdown.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",

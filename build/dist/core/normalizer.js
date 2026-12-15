@@ -485,7 +485,7 @@ function isCanvasBlank(canvas) {
         return false;
     }
 }
-export async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnapshot) {
+export async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnapshot, fetchFrameHtml) {
     const clone = liveEl.cloneNode(true);
     const artifacts = [];
     // 0. Snapshot computed layout & card colors on custom HTML visualizations/grids
@@ -587,8 +587,32 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnaps
         const artifactId = `${idPrefix}-iframe-${idx + 1}`;
         const title = liveFrame.title || `Interactive Visualization ${idx + 1}`;
         const frameSrc = liveFrame.src || '';
+        // Try fetching blob: or remote HTML source directly so dynamic JS visualizations stay interactive
+        if (!srcdoc && frameSrc) {
+            if (frameSrc.startsWith('blob:')) {
+                try {
+                    const res = await fetch(frameSrc);
+                    if (res.ok) {
+                        srcdoc = await res.text();
+                    }
+                }
+                catch {
+                    // ignore blob fetch failures
+                }
+            }
+            else if (/^https?:\/\//i.test(frameSrc) && fetchFrameHtml) {
+                try {
+                    const fetched = await fetchFrameHtml(frameSrc);
+                    if (fetched)
+                        srcdoc = fetched;
+                }
+                catch {
+                    // ignore remote fetch failures
+                }
+            }
+        }
         let previewDataUrl;
-        if (captureSnapshot) {
+        if (captureSnapshot && (!srcdoc || liveFrame.getBoundingClientRect().height > 20)) {
             const snap = await captureSnapshot(liveFrame);
             if (snap)
                 previewDataUrl = snap;
@@ -636,8 +660,8 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnaps
         artifacts,
     };
 }
-export async function normalizeMessageNode(node, hostTheme, captureSnapshot) {
-    const result = await normalizeElement(node.contentElement, hostTheme, node.id, captureSnapshot);
+export async function normalizeMessageNode(node, hostTheme, captureSnapshot, fetchFrameHtml) {
+    const result = await normalizeElement(node.contentElement, hostTheme, node.id, captureSnapshot, fetchFrameHtml);
     return {
         id: node.id,
         index: node.index,

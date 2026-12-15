@@ -180,24 +180,26 @@ body {
 
 .action-btn:hover {
   transform: translate(-1px, -1px);
-  background: var(--surface-2, #f4ece0);
+  background: var(--btn-hover-bg, var(--surface-2, #f4ece0));
+  color: var(--btn-hover-text, var(--text, #1f2937));
 }
 
-.action-btn.is-active {
-  background: var(--prompt-bg, #eef4ff);
-  border-color: var(--prompt-border, #4f46e5);
-  color: var(--prompt-badge-text, #1e3a8a);
+.action-btn.is-active,
+.action-btn.is-active:hover {
+  background: var(--btn-active-bg, #eef4ff);
+  border-color: var(--btn-active-border, #4f46e5);
+  color: var(--btn-active-text, #1e3a8a);
 }
 
-.action-primary {
+.action-primary,
+.action-primary:hover {
   background: var(--badge-bg, #fef08a);
   color: var(--badge-text, #713f12);
   box-shadow: 3px 3px 0 var(--header-shadow, #f3c6a5);
 }
 
 .action-primary:hover {
-  filter: brightness(0.98);
-  background: var(--badge-bg, #fef08a);
+  filter: brightness(0.96);
 }
 
 .studio-layout {

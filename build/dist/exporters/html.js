@@ -15,14 +15,17 @@ export function slugifyFilename(title) {
     return slug || 'chatgpt-notes';
 }
 export function renderArtifactCardHtml(art) {
+    const hasHttpsSrc = Boolean(art.sourceUrl && /^https?:\/\//i.test(art.sourceUrl));
     const body = art.srcdoc
-        ? `<iframe class="artifact-frame${art.previewDataUrl ? ' has-print-fallback' : ''}" sandbox="allow-scripts" srcdoc="${escapeHtml(art.srcdoc)}" title="${escapeHtml(art.title)}"></iframe>${art.previewDataUrl
+        ? `<iframe class="artifact-frame${art.previewDataUrl ? ' has-print-fallback' : ''}" sandbox="allow-scripts allow-forms allow-popups" srcdoc="${escapeHtml(art.srcdoc)}" title="${escapeHtml(art.title)}"></iframe>${art.previewDataUrl
             ? `<img class="artifact-print-snapshot" src="${art.previewDataUrl}" alt="${escapeHtml(art.title)}" />`
             : ''}`
-        : art.previewDataUrl
-            ? `<img class="artifact-snapshot-img" src="${art.previewDataUrl}" alt="${escapeHtml(art.title)}" />`
-            : art.sourceUrl
-                ? `<iframe class="artifact-frame" sandbox="allow-scripts allow-same-origin" src="${escapeHtml(art.sourceUrl)}" title="${escapeHtml(art.title)}"></iframe>`
+        : hasHttpsSrc
+            ? `<iframe class="artifact-frame${art.previewDataUrl ? ' has-print-fallback' : ''}" sandbox="allow-scripts allow-same-origin allow-forms" src="${escapeHtml(art.sourceUrl)}" title="${escapeHtml(art.title)}"></iframe>${art.previewDataUrl
+                ? `<img class="artifact-print-snapshot" src="${art.previewDataUrl}" alt="${escapeHtml(art.title)}" />`
+                : ''}`
+            : art.previewDataUrl
+                ? `<img class="artifact-snapshot-img" src="${art.previewDataUrl}" alt="${escapeHtml(art.title)}" />`
                 : `<pre><code>${escapeHtml(art.sourceCode || '')}</code></pre>`;
     return `
     <div class="artifact-card">
@@ -134,6 +137,11 @@ export function buildDocumentCss(customFontDataUrl) {
       --code-text: #f8fafc;
       --inline-code-bg: #fef3c7;
       --inline-code-text: #78350f;
+      --btn-hover-bg: #f4ece0;
+      --btn-hover-text: #1f2937;
+      --btn-active-bg: #eef4ff;
+      --btn-active-border: #4f46e5;
+      --btn-active-text: #1e3a8a;
     }
 
     body[data-theme="crayon-mint"] {
@@ -168,6 +176,11 @@ export function buildDocumentCss(customFontDataUrl) {
       --code-text: #ecfdf5;
       --inline-code-bg: #d1fae5;
       --inline-code-text: #064e3b;
+      --btn-hover-bg: #e6f6ed;
+      --btn-hover-text: #132a23;
+      --btn-active-bg: #fefce8;
+      --btn-active-border: #ca8a04;
+      --btn-active-text: #713f12;
     }
 
     body[data-theme="crayon-lavender"] {
@@ -202,6 +215,11 @@ export function buildDocumentCss(customFontDataUrl) {
       --code-text: #f5f3ff;
       --inline-code-bg: #f3e8ff;
       --inline-code-text: #581c87;
+      --btn-hover-bg: #f1e9fe;
+      --btn-hover-text: #1e1b4b;
+      --btn-active-bg: #eff6ff;
+      --btn-active-border: #2563eb;
+      --btn-active-text: #1e3a8a;
     }
 
     body[data-theme="crayon-peach"] {
@@ -236,6 +254,11 @@ export function buildDocumentCss(customFontDataUrl) {
       --code-text: #fff7ed;
       --inline-code-bg: #ffedd5;
       --inline-code-text: #9a3412;
+      --btn-hover-bg: #ffedd5;
+      --btn-hover-text: #292018;
+      --btn-active-bg: #ecfdf5;
+      --btn-active-border: #059669;
+      --btn-active-text: #065f46;
     }
 
     body[data-theme="crayon-chalk"] {
@@ -270,6 +293,11 @@ export function buildDocumentCss(customFontDataUrl) {
       --code-text: #e2e8f0;
       --inline-code-bg: #334155;
       --inline-code-text: #fde68a;
+      --btn-hover-bg: #334155;
+      --btn-hover-text: #ffffff;
+      --btn-active-bg: #0284c7;
+      --btn-active-border: #7dd3fc;
+      --btn-active-text: #ffffff;
     }
 
     body {

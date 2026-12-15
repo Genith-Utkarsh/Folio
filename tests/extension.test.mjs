@@ -14,6 +14,7 @@ test('manifest.json is valid MV3 and all referenced assets exist', () => {
 
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.manifest_version, 3);
+  assert.match(manifest.name, /^Folio\b/);
   assert.ok(manifest.background?.service_worker);
   assert.equal(
     existsSync(resolve(buildDir, manifest.background.service_worker)),
@@ -74,6 +75,8 @@ test('html exporter helpers escape HTML, slugify filenames, and include print CS
   assert.match(css, /data-theme="crayon-lavender"/);
   assert.match(css, /data-theme="crayon-peach"/);
   assert.match(css, /data-theme="crayon-chalk"/);
+  assert.match(css, /--btn-active-text/);
+  assert.match(css, /--btn-hover-text/);
   assert.match(css, /CrayonCustomFont/);
 });
 

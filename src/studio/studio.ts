@@ -106,7 +106,7 @@ function renderPreview(): void {
   if (!thread) return;
 
   const docTitle = titleInput.value.trim() || thread.title;
-  document.title = `${docTitle} — ChatNote Studio`;
+  document.title = `${docTitle} — Folio`;
 
   const theme = themeSelect.value as StudioTheme;
   const font = fontSelect.value as StudioFont;
@@ -308,7 +308,7 @@ document.getElementById('btn-copy-md')?.addEventListener('click', async () => {
 titleInput.addEventListener('input', () => {
   if (!thread) return;
   const docTitle = titleInput.value.trim() || thread.title;
-  document.title = `${docTitle} — ChatNote Studio`;
+  document.title = `${docTitle} — Folio`;
   const h1 = previewContainer.querySelector<HTMLElement>('.doc-title');
   if (h1) h1.textContent = docTitle;
 });

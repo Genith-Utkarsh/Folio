@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "ChatNote Studio — AI Chat & Visualization Exporter",
+  "name": "Folio — AI Notes & Visualization Studio",
   "version": "0.1.0",
   "description": "Capture ChatGPT notes, math, tables, diagrams, and interactive visualizations and export to clean PDF, offline HTML, and Markdown.",
   "permissions": [
@@ -23,7 +23,7 @@
   },
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "ChatNote Studio",
+    "default_title": "Folio",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

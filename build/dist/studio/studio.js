@@ -82,7 +82,7 @@ function renderPreview() {
     if (!thread)
         return;
     const docTitle = titleInput.value.trim() || thread.title;
-    document.title = `${docTitle} — ChatNote Studio`;
+    document.title = `${docTitle} — Folio`;
     const theme = themeSelect.value;
     const font = fontSelect.value;
     const density = densitySelect.value;
@@ -263,7 +263,7 @@ titleInput.addEventListener('input', () => {
     if (!thread)
         return;
     const docTitle = titleInput.value.trim() || thread.title;
-    document.title = `${docTitle} — ChatNote Studio`;
+    document.title = `${docTitle} — Folio`;
     const h1 = previewContainer.querySelector('.doc-title');
     if (h1)
         h1.textContent = docTitle;

@@ -9,6 +9,7 @@ export interface NormalizeResult {
 }
 
 export type SnapshotCaptureFn = (el: HTMLElement) => Promise<string | null>;
+export type FetchFrameHtmlFn = (src: string) => Promise<string | null>;
 
 const SVG_PAINT_TAGS =
   'svg, g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan, foreignObject';
@@ -545,7 +546,8 @@ export async function normalizeElement(
   liveEl: HTMLElement,
   hostTheme: 'light' | 'dark',
   idPrefix: string,
-  captureSnapshot?: SnapshotCaptureFn
+  captureSnapshot?: SnapshotCaptureFn,
+  fetchFrameHtml?: FetchFrameHtmlFn
 ): Promise<NormalizeResult> {
   const clone = liveEl.cloneNode(true) as HTMLElement;
   const artifacts: CapturedArtifact[] = [];
@@ -655,8 +657,29 @@ export async function normalizeElement(
     const title = liveFrame.title || `Interactive Visualization ${idx + 1}`;
     const frameSrc = liveFrame.src || '';
 
+    // Try fetching blob: or remote HTML source directly so dynamic JS visualizations stay interactive
+    if (!srcdoc && frameSrc) {
+      if (frameSrc.startsWith('blob:')) {
+        try {
+          const res = await fetch(frameSrc);
+          if (res.ok) {
+            srcdoc = await res.text();
+          }
+        } catch {
+          // ignore blob fetch failures
+        }
+      } else if (/^https?:\/\//i.test(frameSrc) && fetchFrameHtml) {
+        try {
+          const fetched = await fetchFrameHtml(frameSrc);
+          if (fetched) srcdoc = fetched;
+        } catch {
+          // ignore remote fetch failures
+        }
+      }
+    }
+
     let previewDataUrl: string | undefined;
-    if (captureSnapshot) {
+    if (captureSnapshot && (!srcdoc || liveFrame.getBoundingClientRect().height > 20)) {
       const snap = await captureSnapshot(liveFrame);
       if (snap) previewDataUrl = snap;
     }
@@ -711,9 +734,16 @@ export async function normalizeElement(
 export async function normalizeMessageNode(
   node: MessageNode,
   hostTheme: 'light' | 'dark',
-  captureSnapshot?: SnapshotCaptureFn
+  captureSnapshot?: SnapshotCaptureFn,
+  fetchFrameHtml?: FetchFrameHtmlFn
 ): Promise<CapturedMessage> {
-  const result = await normalizeElement(node.contentElement, hostTheme, node.id, captureSnapshot);
+  const result = await normalizeElement(
+    node.contentElement,
+    hostTheme,
+    node.id,
+    captureSnapshot,
+    fetchFrameHtml
+  );
   return {
     id: node.id,
     index: node.index,

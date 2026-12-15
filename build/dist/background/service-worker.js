@@ -54,14 +54,31 @@ function scrapeFrameVisualization() {
     catch {
         // Ignore stylesheet inspection failures
     }
-    // Clone and replace canvases in HTML snapshot so static viewers also render something
+    // Clone and prepare standalone HTML snapshot
     const cloneDoc = document.documentElement.cloneNode(true);
+    const head = cloneDoc.querySelector('head') || cloneDoc;
+    if (!cloneDoc.querySelector('base') && /^https?:/i.test(window.location.href)) {
+        const baseEl = document.createElement('base');
+        baseEl.href = window.location.href;
+        head.prepend(baseEl);
+    }
     if (collectedCss) {
-        const head = cloneDoc.querySelector('head') || cloneDoc;
         const styleEl = document.createElement('style');
         styleEl.textContent = collectedCss;
         head.appendChild(styleEl);
     }
+    // Decide whether scripts are safe/portable to keep (inline/CDN visualizations)
+    // vs internal ChatGPT /assets/ app bundles that wipe #root waiting for host postMessage.
+    const externalScripts = Array.from(cloneDoc.querySelectorAll('script[src]'));
+    const hasInternalAppBundle = externalScripts.some((s) => {
+        const src = s.getAttribute('src') || '';
+        return !/(cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh)/i.test(src);
+    });
+    if (hasInternalAppBundle) {
+        cloneDoc.querySelectorAll('script').forEach((s) => s.remove());
+    }
+    // Only replace <canvas> with static <img> if scripts were stripped; when live JS is kept,
+    // leave <canvas> intact so interactive charts/animations keep running!
     const liveCanvases = Array.from(document.querySelectorAll('canvas'));
     const clonedCanvases = Array.from(cloneDoc.querySelectorAll('canvas'));
     liveCanvases.forEach((canvas, idx) => {
@@ -70,13 +87,15 @@ function scrapeFrameVisualization() {
             return;
         try {
             const dataUrl = canvas.toDataURL('image/png');
-            const fallbackImg = document.createElement('img');
-            fallbackImg.src = dataUrl;
-            fallbackImg.alt = 'Canvas visualization snapshot';
-            fallbackImg.style.maxWidth = '100%';
-            fallbackImg.style.height = 'auto';
             cloned.setAttribute('data-gptext-snapshot', dataUrl);
-            cloned.replaceWith(fallbackImg);
+            if (hasInternalAppBundle) {
+                const fallbackImg = document.createElement('img');
+                fallbackImg.src = dataUrl;
+                fallbackImg.alt = 'Canvas visualization snapshot';
+                fallbackImg.style.maxWidth = '100%';
+                fallbackImg.style.height = 'auto';
+                cloned.replaceWith(fallbackImg);
+            }
         }
         catch {
             // ignore tainted canvas
@@ -96,16 +115,6 @@ function scrapeFrameVisualization() {
         clonedSvg.style.maxWidth = '100%';
         clonedSvg.style.height = 'auto';
     });
-    // If the frame uses ChatGPT's internal bundled JS (/assets/...) that resets #root waiting for postMessage,
-    // remove bundle scripts so rendered DOM stays intact; preserve self-contained inline/CDN chart scripts!
-    const externalScripts = Array.from(cloneDoc.querySelectorAll('script[src]'));
-    const hasInternalAppBundle = externalScripts.some((s) => {
-        const src = s.getAttribute('src') || '';
-        return !/(cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh)/i.test(src);
-    });
-    if (hasInternalAppBundle) {
-        cloneDoc.querySelectorAll('script').forEach((s) => s.remove());
-    }
     return {
         isTop: false,
         url: window.location.href,
@@ -137,8 +146,28 @@ async function collectSandboxFrames(tabId) {
         return artifacts;
     }
     catch (err) {
-        console.warn('[ChatNote Studio] Unable to inspect sandbox frames:', err);
+        console.warn('[Folio] Unable to inspect sandbox frames:', err);
         return [];
+    }
+}
+async function fetchFrameHtml(url) {
+    if (!/^https?:\/\//i.test(url))
+        return null;
+    try {
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok)
+            return null;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('text/html') && !ct.includes('xhtml'))
+            return null;
+        let html = await res.text();
+        if (!/<base\b/i.test(html)) {
+            html = html.replace(/<head([^>]*)>/i, `<head$1><base href="${url.replace(/"/g, '&quot;')}">`);
+        }
+        return html;
+    }
+    catch {
+        return null;
     }
 }
 async function reloadAndAutoCapture(tabId, mode) {
@@ -162,7 +191,7 @@ async function reloadAndAutoCapture(tabId, mode) {
         });
     });
     // Give ChatGPT's SPA a brief moment to hydrate, ensure content script is injected, then start auto-scroll capture
-    await new Promise((r) => setTimeout(r, 1200));
+    await new Promise((r) => setTimeout(r, 600));
     try {
         await chrome.scripting.insertCSS({ target: { tabId }, files: ['content/overlay.css'] });
         await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
@@ -170,7 +199,7 @@ async function reloadAndAutoCapture(tabId, mode) {
     catch {
         // Already injected by manifest content_scripts
     }
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 15; attempt++) {
         try {
             const res = await chrome.tabs.sendMessage(tabId, {
                 type: 'AUTO_CAPTURE_THREAD',
@@ -182,7 +211,7 @@ async function reloadAndAutoCapture(tabId, mode) {
         catch {
             // Wait for content script readiness
         }
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 200));
     }
     throw new Error('Could not start auto-capture after reload.');
 }
@@ -195,6 +224,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         collectSandboxFrames(tabId)
             .then((artifacts) => sendResponse({ ok: true, data: artifacts }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+    }
+    if (message.type === 'FETCH_FRAME_HTML') {
+        fetchFrameHtml(message.url)
+            .then((html) => sendResponse({ ok: true, data: html }))
             .catch((err) => sendResponse({ ok: false, error: String(err) }));
         return true;
     }
