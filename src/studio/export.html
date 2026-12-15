@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ChatNote Studio — Export</title>
+    <link rel="stylesheet" href="./studio.css" />
+  </head>
+  <body data-theme="crayon" data-density="standard" data-diagram-mode="original">
+    <header class="studio-bar no-print">
+      <div class="studio-bar-left">
+        <span class="studio-logo">ChatNote Studio</span>
+        <input
+          id="doc-title-input"
+          class="title-input"
+          type="text"
+          placeholder="Document title…"
+        />
+      </div>
+
+      <div class="studio-bar-controls">
+        <label class="ctrl-group">
+          <span>Theme</span>
+          <select id="theme-select">
+            <option value="crayon" selected>Crayon Sketchbook</option>
+            <option value="paper">Paper Light</option>
+            <option value="sepia">Warm Sepia</option>
+            <option value="dark">Midnight Dark</option>
+          </select>
+        </label>
+
+        <label class="ctrl-group">
+          <span>Density</span>
+          <select id="density-select">
+            <option value="standard">Standard</option>
+            <option value="compact">Compact Sheet</option>
+          </select>
+        </label>
+
+        <label class="ctrl-group">
+          <span>Diagrams</span>
+          <select id="diagram-select">
+            <option value="original">Preserve Colors</option>
+            <option value="light-paper">Invert Dark SVGs</option>
+          </select>
+        </label>
+
+        <label class="ctrl-check">
+          <input id="toggle-prompts" type="checkbox" checked />
+          <span>Prompts</span>
+        </label>
+
+        <label class="ctrl-check">
+          <input id="toggle-toc" type="checkbox" checked />
+          <span>TOC</span>
+        </label>
+
+        <label class="ctrl-check">
+          <input id="toggle-md-visuals" type="checkbox" checked />
+          <span>MD Visuals</span>
+        </label>
+      </div>
+
+      <div class="studio-bar-actions">
+        <button id="btn-print-pdf" class="action-btn action-primary" type="button">Save PDF</button>
+        <button id="btn-download-html" class="action-btn" type="button">HTML</button>
+        <button id="btn-download-md" class="action-btn" type="button">Markdown</button>
+        <button id="btn-copy-md" class="action-btn" type="button">Copy MD</button>
+      </div>
+    </header>
+
+    <div class="studio-layout">
+      <aside id="studio-toc" class="studio-toc no-print"></aside>
+      <main id="studio-preview" class="studio-preview">
+        <div class="loading-state">Loading captured notes…</div>
+      </main>
+    </div>
+
+    <div id="studio-toast" class="studio-toast no-print" hidden></div>
+
+    <script type="module" src="../dist/studio/studio.js"></script>
+  </body>
+</html>

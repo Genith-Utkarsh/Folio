@@ -1,0 +1,146 @@
+const STORAGE_INDEX_KEY = 'gptext_capture_index';
+const MAX_STORED_CAPTURES = 5;
+async function pruneOldCaptures(keepId) {
+    const data = await chrome.storage.local.get(STORAGE_INDEX_KEY);
+    const index = Array.isArray(data[STORAGE_INDEX_KEY]) ? data[STORAGE_INDEX_KEY] : [];
+    const next = [keepId, ...index.filter((id) => id !== keepId)];
+    const toRemove = next.slice(MAX_STORED_CAPTURES);
+    const kept = next.slice(0, MAX_STORED_CAPTURES);
+    await chrome.storage.local.set({ [STORAGE_INDEX_KEY]: kept });
+    if (toRemove.length > 0) {
+        await chrome.storage.local.remove(toRemove);
+    }
+}
+/**
+ * Executed inside every frame of the active ChatGPT tab to snapshot sandboxed
+ * interactive HTML/Canvas/SVG visualizations (e.g., oaiusercontent iframes).
+ */
+function scrapeFrameVisualization() {
+    if (window === window.top) {
+        return null;
+    }
+    if (!document.body) {
+        return null;
+    }
+    const textLen = (document.body.innerText || '').trim().length;
+    const hasVisuals = Boolean(document.querySelector('svg, canvas, script, style, table'));
+    if (textLen === 0 && !hasVisuals) {
+        return null;
+    }
+    let previewDataUrl;
+    const firstCanvas = document.querySelector('canvas');
+    if (firstCanvas && firstCanvas.width > 0 && firstCanvas.height > 0) {
+        try {
+            previewDataUrl = firstCanvas.toDataURL('image/png');
+        }
+        catch {
+            // Tainted canvas; ignore preview snapshot
+        }
+    }
+    // Inline accessible stylesheet rules so sandboxed HTML visualizations stay styled offline
+    let collectedCss = '';
+    try {
+        for (const sheet of Array.from(document.styleSheets)) {
+            try {
+                for (const rule of Array.from(sheet.cssRules || [])) {
+                    collectedCss += `${rule.cssText}\n`;
+                }
+            }
+            catch {
+                // Cross-origin stylesheet; skip
+            }
+        }
+    }
+    catch {
+        // Ignore stylesheet inspection failures
+    }
+    // Clone and replace canvases in HTML snapshot so static viewers also render something
+    const cloneDoc = document.documentElement.cloneNode(true);
+    if (collectedCss) {
+        const head = cloneDoc.querySelector('head') || cloneDoc;
+        const styleEl = document.createElement('style');
+        styleEl.textContent = collectedCss;
+        head.appendChild(styleEl);
+    }
+    const liveCanvases = Array.from(document.querySelectorAll('canvas'));
+    const clonedCanvases = Array.from(cloneDoc.querySelectorAll('canvas'));
+    liveCanvases.forEach((canvas, idx) => {
+        const cloned = clonedCanvases[idx];
+        if (!cloned || canvas.width === 0 || canvas.height === 0)
+            return;
+        try {
+            const dataUrl = canvas.toDataURL('image/png');
+            const fallbackImg = document.createElement('img');
+            fallbackImg.src = dataUrl;
+            fallbackImg.alt = 'Canvas visualization snapshot';
+            fallbackImg.style.maxWidth = '100%';
+            cloned.setAttribute('data-gptext-snapshot', dataUrl);
+            // Keep original canvas in live srcdoc if scripts exist, otherwise swap
+            if (!cloneDoc.querySelector('script')) {
+                cloned.replaceWith(fallbackImg);
+            }
+        }
+        catch {
+            // ignore tainted canvas
+        }
+    });
+    return {
+        isTop: false,
+        url: window.location.href,
+        title: document.title || 'Interactive Visualization',
+        html: `<!DOCTYPE html>\n${cloneDoc.outerHTML}`,
+        previewDataUrl,
+    };
+}
+async function collectSandboxFrames(tabId) {
+    try {
+        const results = await chrome.scripting.executeScript({
+            target: { tabId, allFrames: true },
+            func: scrapeFrameVisualization,
+        });
+        const artifacts = [];
+        for (const entry of results) {
+            const res = entry.result;
+            if (!res || res.isTop)
+                continue;
+            artifacts.push({
+                id: `frame-${entry.frameId}`,
+                title: res.title || `Embedded Visualization #${artifacts.length + 1}`,
+                kind: 'html-iframe',
+                srcdoc: res.html,
+                previewDataUrl: res.previewDataUrl,
+                sourceUrl: res.url,
+            });
+        }
+        return artifacts;
+    }
+    catch (err) {
+        console.warn('[ChatNote Studio] Unable to inspect sandbox frames:', err);
+        return [];
+    }
+}
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'COLLECT_SANDBOX_FRAMES') {
+        const tabId = message.tabId ?? sender.tab?.id;
+        if (typeof tabId !== 'number') {
+            sendResponse({ ok: true, data: [] });
+            return false;
+        }
+        collectSandboxFrames(tabId)
+            .then((artifacts) => sendResponse({ ok: true, data: artifacts }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+    }
+    if (message.type === 'OPEN_STUDIO') {
+        pruneOldCaptures(message.captureId)
+            .then(() => {
+            const url = chrome.runtime.getURL(`studio/export.html?captureId=${encodeURIComponent(message.captureId)}`);
+            return chrome.tabs.create({ url, active: true });
+        })
+            .then(() => sendResponse({ ok: true }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+    }
+    return false;
+});
+export {};

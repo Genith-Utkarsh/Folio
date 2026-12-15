@@ -1,0 +1,193 @@
+import type { CapturedArtifact, RuntimeRequest, RuntimeResponse } from '../types/capture.js';
+
+const STORAGE_INDEX_KEY = 'gptext_capture_index';
+const MAX_STORED_CAPTURES = 5;
+
+async function pruneOldCaptures(keepId: string): Promise<void> {
+  const data = await chrome.storage.local.get<{ [STORAGE_INDEX_KEY]?: string[] }>(STORAGE_INDEX_KEY);
+  const index = Array.isArray(data[STORAGE_INDEX_KEY]) ? data[STORAGE_INDEX_KEY] : [];
+  const next = [keepId, ...index.filter((id) => id !== keepId)];
+  const toRemove = next.slice(MAX_STORED_CAPTURES);
+  const kept = next.slice(0, MAX_STORED_CAPTURES);
+
+  await chrome.storage.local.set({ [STORAGE_INDEX_KEY]: kept });
+  if (toRemove.length > 0) {
+    await chrome.storage.local.remove(toRemove);
+  }
+}
+
+/**
+ * Executed inside every frame of the active ChatGPT tab to snapshot sandboxed
+ * interactive HTML/Canvas/SVG visualizations (e.g., oaiusercontent iframes).
+ */
+function scrapeFrameVisualization(): {
+  isTop: boolean;
+  url: string;
+  title: string;
+  html: string;
+  previewDataUrl?: string;
+} | null {
+  if (window === window.top) {
+    return null;
+  }
+  if (!document.body) {
+    return null;
+  }
+  const textLen = (document.body.innerText || '').trim().length;
+  const hasVisuals = Boolean(document.querySelector('svg, canvas, script, style, table'));
+  if (textLen === 0 && !hasVisuals) {
+    return null;
+  }
+
+  let previewDataUrl: string | undefined;
+  const firstCanvas = document.querySelector('canvas');
+  if (firstCanvas && firstCanvas.width > 0 && firstCanvas.height > 0) {
+    try {
+      previewDataUrl = firstCanvas.toDataURL('image/png');
+    } catch {
+      // Tainted canvas; ignore preview snapshot
+    }
+  }
+
+  // Inline accessible stylesheet rules so sandboxed HTML visualizations stay styled offline
+  let collectedCss = '';
+  try {
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        for (const rule of Array.from(sheet.cssRules || [])) {
+          collectedCss += `${rule.cssText}\n`;
+        }
+      } catch {
+        // Cross-origin stylesheet; skip
+      }
+    }
+  } catch {
+    // Ignore stylesheet inspection failures
+  }
+
+  // Clone and replace canvases in HTML snapshot so static viewers also render something
+  const cloneDoc = document.documentElement.cloneNode(true) as HTMLElement;
+  if (collectedCss) {
+    const head = cloneDoc.querySelector('head') || cloneDoc;
+    const styleEl = document.createElement('style');
+    styleEl.textContent = collectedCss;
+    head.appendChild(styleEl);
+  }
+  const liveCanvases = Array.from(document.querySelectorAll('canvas'));
+  const clonedCanvases = Array.from(cloneDoc.querySelectorAll('canvas'));
+  liveCanvases.forEach((canvas, idx) => {
+    const cloned = clonedCanvases[idx];
+    if (!cloned || canvas.width === 0 || canvas.height === 0) return;
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      const fallbackImg = document.createElement('img');
+      fallbackImg.src = dataUrl;
+      fallbackImg.alt = 'Canvas visualization snapshot';
+      fallbackImg.style.maxWidth = '100%';
+      fallbackImg.style.height = 'auto';
+      cloned.setAttribute('data-gptext-snapshot', dataUrl);
+      cloned.replaceWith(fallbackImg);
+    } catch {
+      // ignore tainted canvas
+    }
+  });
+
+  // Inline computed SVG styles inside the iframe so diagrams stay styled offline
+  const liveSvgs = Array.from(document.querySelectorAll('svg'));
+  const clonedSvgs = Array.from(cloneDoc.querySelectorAll('svg'));
+  liveSvgs.forEach((liveSvg, idx) => {
+    const clonedSvg = clonedSvgs[idx];
+    if (!clonedSvg) return;
+    const rect = liveSvg.getBoundingClientRect();
+    if (!clonedSvg.getAttribute('viewBox') && rect.width > 0 && rect.height > 0) {
+      clonedSvg.setAttribute('viewBox', `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+    }
+    clonedSvg.style.maxWidth = '100%';
+    clonedSvg.style.height = 'auto';
+  });
+
+  // If the frame uses external bundled scripts (which fail or reset #root waiting for postMessage offline),
+  // remove scripts so the already-rendered DOM + SVG + canvas images stay intact.
+  const hasExternalScripts = cloneDoc.querySelectorAll('script[src]').length > 0;
+  if (hasExternalScripts) {
+    cloneDoc.querySelectorAll('script').forEach((s) => s.remove());
+  }
+
+  return {
+    isTop: false,
+    url: window.location.href,
+    title: document.title || 'Interactive Visualization',
+    html: `<!DOCTYPE html>\n${cloneDoc.outerHTML}`,
+    previewDataUrl,
+  };
+}
+
+async function collectSandboxFrames(tabId: number): Promise<CapturedArtifact[]> {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: scrapeFrameVisualization,
+    });
+
+    const artifacts: CapturedArtifact[] = [];
+    for (const entry of results) {
+      const res = entry.result;
+      if (!res || res.isTop) continue;
+      artifacts.push({
+        id: `frame-${entry.frameId}`,
+        title: res.title || `Embedded Visualization #${artifacts.length + 1}`,
+        kind: 'html-iframe',
+        srcdoc: res.html,
+        previewDataUrl: res.previewDataUrl,
+        sourceUrl: res.url,
+      });
+    }
+    return artifacts;
+  } catch (err) {
+    console.warn('[ChatNote Studio] Unable to inspect sandbox frames:', err);
+    return [];
+  }
+}
+
+chrome.runtime.onMessage.addListener(
+  (
+    message: RuntimeRequest,
+    sender: chrome.runtime.MessageSender,
+    sendResponse: (res: RuntimeResponse) => void
+  ) => {
+    if (message.type === 'COLLECT_SANDBOX_FRAMES') {
+      const tabId = message.tabId ?? sender.tab?.id;
+      if (typeof tabId !== 'number') {
+        sendResponse({ ok: true, data: [] });
+        return false;
+      }
+      collectSandboxFrames(tabId)
+        .then((artifacts) => sendResponse({ ok: true, data: artifacts }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.type === 'CAPTURE_VISIBLE_TAB') {
+      chrome.tabs
+        .captureVisibleTab(sender.tab?.windowId, { format: 'png' })
+        .then((dataUrl) => sendResponse({ ok: true, data: dataUrl }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.type === 'OPEN_STUDIO') {
+      pruneOldCaptures(message.captureId)
+        .then(() => {
+          const url = chrome.runtime.getURL(
+            `studio/export.html?captureId=${encodeURIComponent(message.captureId)}`
+          );
+          return chrome.tabs.create({ url, active: true });
+        })
+        .then(() => sendResponse({ ok: true }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    return false;
+  }
+);
