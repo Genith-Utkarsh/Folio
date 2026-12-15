@@ -106,10 +106,14 @@ function scrapeFrameVisualization(): {
     clonedSvg.style.height = 'auto';
   });
 
-  // If the frame uses external bundled scripts (which fail or reset #root waiting for postMessage offline),
-  // remove scripts so the already-rendered DOM + SVG + canvas images stay intact.
-  const hasExternalScripts = cloneDoc.querySelectorAll('script[src]').length > 0;
-  if (hasExternalScripts) {
+  // If the frame uses ChatGPT's internal bundled JS (/assets/...) that resets #root waiting for postMessage,
+  // remove bundle scripts so rendered DOM stays intact; preserve self-contained inline/CDN chart scripts!
+  const externalScripts = Array.from(cloneDoc.querySelectorAll<HTMLScriptElement>('script[src]'));
+  const hasInternalAppBundle = externalScripts.some((s) => {
+    const src = s.getAttribute('src') || '';
+    return !/(cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh)/i.test(src);
+  });
+  if (hasInternalAppBundle) {
     cloneDoc.querySelectorAll('script').forEach((s) => s.remove());
   }
 
@@ -149,6 +153,52 @@ async function collectSandboxFrames(tabId: number): Promise<CapturedArtifact[]> 
   }
 }
 
+async function reloadAndAutoCapture(tabId: number, mode: 'all' | 'assistant'): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      reject(new Error('Timed out waiting for ChatGPT to reload.'));
+    }, 25000);
+
+    const listener = (updatedTabId: number, changeInfo: { status?: string }) => {
+      if (updatedTabId !== tabId || changeInfo.status !== 'complete') return;
+      clearTimeout(timeout);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
+    };
+
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.reload(tabId).catch((err) => {
+      clearTimeout(timeout);
+      chrome.tabs.onUpdated.removeListener(listener);
+      reject(err);
+    });
+  });
+
+  // Give ChatGPT's SPA a brief moment to hydrate, ensure content script is injected, then start auto-scroll capture
+  await new Promise((r) => setTimeout(r, 1200));
+  try {
+    await chrome.scripting.insertCSS({ target: { tabId }, files: ['content/overlay.css'] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  } catch {
+    // Already injected by manifest content_scripts
+  }
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      const res = await chrome.tabs.sendMessage<RuntimeRequest, RuntimeResponse>(tabId, {
+        type: 'AUTO_CAPTURE_THREAD',
+        mode,
+      });
+      if (res?.ok) return;
+    } catch {
+      // Wait for content script readiness
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error('Could not start auto-capture after reload.');
+}
+
 chrome.runtime.onMessage.addListener(
   (
     message: RuntimeRequest,
@@ -171,6 +221,13 @@ chrome.runtime.onMessage.addListener(
       chrome.tabs
         .captureVisibleTab(sender.tab?.windowId, { format: 'png' })
         .then((dataUrl) => sendResponse({ ok: true, data: dataUrl }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.type === 'RELOAD_AND_AUTO_CAPTURE') {
+      reloadAndAutoCapture(message.tabId, message.mode)
+        .then(() => sendResponse({ ok: true }))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true;
     }

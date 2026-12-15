@@ -199,6 +199,7 @@ function ensureToolbar() {
     <button type="button" class="gptext-btn" data-action="all">Select All</button>
     <button type="button" class="gptext-btn" data-action="assistant">AI Answers Only</button>
     <button type="button" class="gptext-btn" data-action="clear">Clear</button>
+    <button type="button" class="gptext-btn gptext-btn-accent" data-action="auto">Auto-Scroll Capture</button>
     <button type="button" class="gptext-btn gptext-btn-primary" data-action="export">Export Selected</button>
     <button type="button" class="gptext-btn" data-action="close">Exit</button>
     <div class="gptext-toolbar-status" hidden></div>
@@ -228,6 +229,9 @@ function ensureToolbar() {
             }
             else if (action === 'close') {
                 setSelectionMode(false);
+            }
+            else if (action === 'auto') {
+                await autoCaptureThread('all');
             }
             else if (action === 'export') {
                 const picked = nodes.filter((n) => selectedIds.has(n.id)).map((n) => n.id);
@@ -339,6 +343,224 @@ async function captureRegionSnapshot(el) {
         checkboxes.forEach((c) => (c.style.visibility = ''));
     }
 }
+function findScrollableContainer() {
+    const main = document.querySelector('main') || document.body;
+    const candidates = [main, ...Array.from(main.querySelectorAll('div, section'))];
+    let best = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+        const cs = window.getComputedStyle(el);
+        const scrollable = cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay';
+        const diff = el.scrollHeight - el.clientHeight;
+        if (scrollable && diff > 40 && el.clientHeight > 180) {
+            const score = diff + el.clientHeight;
+            if (score > bestScore) {
+                bestScore = score;
+                best = el;
+            }
+        }
+    }
+    return best || document.scrollingElement || document.documentElement;
+}
+function stableNodeKey(node) {
+    if (!node.id.startsWith('turn-')) {
+        return node.id;
+    }
+    const snippet = (node.contentElement.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+    return `${node.role}:${snippet}`;
+}
+async function waitForVisibleMedia(nodes, timeoutMs = 1100) {
+    const pendingImgs = nodes.flatMap((n) => Array.from(n.contentElement.querySelectorAll('img')).filter((img) => !img.complete));
+    if (pendingImgs.length === 0)
+        return;
+    await Promise.race([
+        Promise.all(pendingImgs.map((img) => new Promise((resolve) => {
+            img.addEventListener('load', () => resolve(), { once: true });
+            img.addEventListener('error', () => resolve(), { once: true });
+        }))),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+}
+function messageRichness(msg) {
+    return (msg.html.length +
+        msg.stats.svgs * 500 +
+        msg.stats.canvases * 500 +
+        msg.stats.tables * 300 +
+        msg.stats.images * 300 +
+        msg.artifacts.length * 600);
+}
+async function autoCaptureThread(mode) {
+    if (isExporting) {
+        throw new Error('Capture already in progress');
+    }
+    isExporting = true;
+    let cancelled = false;
+    let finishEarly = false;
+    const progressPill = document.createElement('div');
+    progressPill.className = 'gptext-progress-pill';
+    progressPill.innerHTML = `
+    <span class="gptext-progress-dot"></span>
+    <span class="gptext-progress-text">Preparing auto-capture…</span>
+    <button type="button" class="gptext-btn" data-p-action="finish">Export Now</button>
+    <button type="button" class="gptext-btn" data-p-action="cancel">Cancel</button>
+  `;
+    progressPill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const btn = e.target.closest('button[data-p-action]');
+        if (!btn)
+            return;
+        if (btn.dataset.pAction === 'cancel')
+            cancelled = true;
+        if (btn.dataset.pAction === 'finish')
+            finishEarly = true;
+    });
+    document.body.appendChild(progressPill);
+    const setProgress = (msg) => {
+        const t = progressPill.querySelector('.gptext-progress-text');
+        if (t)
+            t.textContent = msg;
+    };
+    const prevFabDisplay = fabEl?.style.display || '';
+    if (fabEl)
+        fabEl.style.display = 'none';
+    if (toolbarEl)
+        toolbarEl.style.display = 'none';
+    try {
+        // Wait briefly if the page just reloaded and ChatGPT is still mounting messages
+        for (let waitIdx = 0; waitIdx < 16; waitIdx++) {
+            if (cancelled)
+                throw new Error('Auto-capture cancelled');
+            if (chatGPTAdapter.getMessages(document).length > 0)
+                break;
+            setProgress('Waiting for ChatGPT thread to load…');
+            await new Promise((r) => setTimeout(r, 400));
+        }
+        const hostTheme = chatGPTAdapter.detectTheme(document);
+        const scroller = findScrollableContainer();
+        const originalScrollTop = scroller.scrollTop;
+        const capturedMap = new Map();
+        const orderedKeys = [];
+        // Scroll to very top first
+        scroller.scrollTo({ top: 0, behavior: 'auto' });
+        await new Promise((r) => setTimeout(r, 450));
+        const maxScroll = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const stepSize = Math.max(260, Math.round((scroller.clientHeight || window.innerHeight) * 0.72));
+        let currentTop = 0;
+        let safetySteps = 0;
+        while (!cancelled && !finishEarly && safetySteps < 180) {
+            safetySteps++;
+            scroller.scrollTo({ top: currentTop, behavior: 'auto' });
+            await new Promise((r) => setTimeout(r, 260));
+            const allVisible = chatGPTAdapter.getMessages(document).filter((node) => {
+                const rect = node.turnElement.getBoundingClientRect();
+                return rect.bottom > -80 && rect.top < window.innerHeight + 80;
+            });
+            const targetNodes = mode === 'assistant' ? allVisible.filter((n) => n.role === 'assistant') : allVisible;
+            const hasRichVisuals = targetNodes.some((n) => Boolean(n.contentElement.querySelector('svg, canvas, iframe, table, img')));
+            if (hasRichVisuals) {
+                setProgress(`Waiting for diagrams/tables to render… (${capturedMap.size} captured)`);
+                await waitForVisibleMedia(targetNodes, 1000);
+                await new Promise((r) => setTimeout(r, 600));
+            }
+            else {
+                const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
+                setProgress(`Scrolling & capturing… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
+            }
+            for (const node of targetNodes) {
+                if (cancelled || finishEarly)
+                    break;
+                const key = stableNodeKey(node);
+                const normalized = await normalizeMessageNode(node, hostTheme, captureRegionSnapshot);
+                const existing = capturedMap.get(key);
+                if (!existing) {
+                    orderedKeys.push(key);
+                    capturedMap.set(key, normalized);
+                }
+                else if (messageRichness(normalized) > messageRichness(existing)) {
+                    capturedMap.set(key, { ...normalized, index: existing.index });
+                }
+            }
+            const endTop = maxScroll();
+            if (currentTop >= endTop)
+                break;
+            currentTop = Math.min(endTop, currentTop + stepSize);
+        }
+        if (cancelled) {
+            throw new Error('Auto-capture cancelled.');
+        }
+        // Restore user's scroll position
+        scroller.scrollTo({ top: originalScrollTop, behavior: 'auto' });
+        const capturedMessages = orderedKeys
+            .map((k, i) => {
+            const msg = capturedMap.get(k);
+            return msg ? { ...msg, index: i } : null;
+        })
+            .filter((m) => Boolean(m));
+        if (capturedMessages.length === 0) {
+            throw new Error('No messages found during auto-capture.');
+        }
+        setProgress('Finalizing visualizations & opening Studio…');
+        const pageArtifacts = [];
+        const sidePanels = chatGPTAdapter.getSidePanels(document);
+        for (const panel of sidePanels) {
+            const normalizedPanel = await normalizeElement(panel.element, hostTheme, panel.id, captureRegionSnapshot);
+            pageArtifacts.push({
+                id: panel.id,
+                title: panel.title,
+                kind: 'code-canvas',
+                srcdoc: `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:system-ui,sans-serif;padding:24px;line-height:1.6;max-width:900px;margin:auto;}pre{overflow:auto;padding:12px;background:#0f172a;color:#e2e8f0;border-radius:8px;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #cbd5e1;padding:6px 10px;}</style></head><body>${normalizedPanel.html}</body></html>`,
+                sourceCode: normalizedPanel.html,
+            });
+            pageArtifacts.push(...normalizedPanel.artifacts);
+        }
+        try {
+            const frameRes = await chrome.runtime.sendMessage({
+                type: 'COLLECT_SANDBOX_FRAMES',
+            });
+            if (frameRes?.ok && Array.isArray(frameRes.data)) {
+                pageArtifacts.push(...frameRes.data);
+            }
+        }
+        catch {
+            // Non-fatal
+        }
+        const captureId = `capture_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const payload = {
+            captureId,
+            platform: 'chatgpt',
+            title: chatGPTAdapter.getTitle(document),
+            sourceUrl: window.location.href,
+            capturedAt: new Date().toISOString(),
+            hostTheme,
+            messages: capturedMessages,
+            pageArtifacts,
+        };
+        await chrome.storage.local.set({ [captureId]: payload });
+        const openRes = await chrome.runtime.sendMessage({
+            type: 'OPEN_STUDIO',
+            captureId,
+        });
+        if (!openRes?.ok) {
+            throw new Error(openRes?.error || 'Could not open Export Studio tab.');
+        }
+        if (selectionMode) {
+            setSelectionMode(false);
+        }
+        return { captureId, messageCount: capturedMessages.length };
+    }
+    finally {
+        progressPill.remove();
+        isExporting = false;
+        if (fabEl)
+            fabEl.style.display = selectionMode ? 'none' : prevFabDisplay || 'inline-flex';
+        if (toolbarEl)
+            toolbarEl.style.display = '';
+        syncToolbarState(chatGPTAdapter.getMessages(document));
+    }
+}
 async function captureAndOpenStudio(mode, messageIds) {
     if (isExporting) {
         throw new Error('Capture already in progress');
@@ -443,6 +665,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     if (message.type === 'CAPTURE_MESSAGES') {
         captureAndOpenStudio(message.mode, message.messageIds)
+            .then((res) => sendResponse({ ok: true, data: res }))
+            .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+    }
+    if (message.type === 'AUTO_CAPTURE_THREAD') {
+        autoCaptureThread(message.mode)
             .then((res) => sendResponse({ ok: true, data: res }))
             .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;

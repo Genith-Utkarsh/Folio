@@ -13,19 +13,34 @@
     data-diagram-mode="original"
   >
     <header class="studio-bar no-print">
-      <div class="studio-bar-left">
-        <span class="studio-logo">ChatNote Studio</span>
-        <input
-          id="doc-title-input"
-          class="title-input"
-          type="text"
-          placeholder="Document title…"
-        />
+      <div class="studio-bar-row">
+        <div class="studio-bar-left">
+          <span class="studio-logo">ChatNote Studio</span>
+          <input
+            id="doc-title-input"
+            class="title-input"
+            type="text"
+            placeholder="Document title…"
+          />
+        </div>
+
+        <div class="studio-bar-actions">
+          <div class="zoom-group" title="Adjust reading zoom">
+            <button id="btn-zoom-out" class="zoom-btn" type="button" aria-label="Zoom out">−</button>
+            <span id="zoom-label" class="zoom-label">100%</span>
+            <button id="btn-zoom-in" class="zoom-btn" type="button" aria-label="Zoom in">+</button>
+          </div>
+          <button id="btn-toggle-edit" class="action-btn" type="button">Edit Notes</button>
+          <button id="btn-print-pdf" class="action-btn action-primary" type="button">Save PDF</button>
+          <button id="btn-download-html" class="action-btn" type="button">HTML</button>
+          <button id="btn-download-md" class="action-btn" type="button">Markdown</button>
+          <button id="btn-copy-md" class="action-btn" type="button">Copy MD</button>
+        </div>
       </div>
 
       <div class="studio-bar-controls">
         <label class="ctrl-group">
-          <span>Crayon Theme</span>
+          <span>Theme</span>
           <select id="theme-select">
             <option value="crayon-cream" selected>Warm Sketchbook</option>
             <option value="crayon-mint">Mint Notebook</option>
@@ -75,13 +90,6 @@
           <input id="toggle-md-visuals" type="checkbox" checked />
           <span>MD Visuals</span>
         </label>
-      </div>
-
-      <div class="studio-bar-actions">
-        <button id="btn-print-pdf" class="action-btn action-primary" type="button">Save PDF</button>
-        <button id="btn-download-html" class="action-btn" type="button">HTML</button>
-        <button id="btn-download-md" class="action-btn" type="button">Markdown</button>
-        <button id="btn-copy-md" class="action-btn" type="button">Copy MD</button>
       </div>
     </header>
 

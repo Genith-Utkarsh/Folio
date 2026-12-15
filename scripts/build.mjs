@@ -43,14 +43,21 @@ function createIconPng(size) {
         continue;
       }
 
-      // Indigo -> teal gradient badge
+      // Warm Crayon Sketchbook amber -> coral gradient badge
       const t = (x + y) / (width + height);
-      let red = Math.round(37 + t * 20);
-      let green = Math.round(99 + t * 85);
-      let blue = Math.round(235 - t * 40);
+      let red = Math.round(253 - t * 20);
+      let green = Math.round(224 - t * 90);
+      let blue = Math.round(71 + t * 24);
       const alpha = dist > -0.25 ? Math.round(255 * Math.max(0, 0.75 - dist)) : 255;
 
-      // Draw crisp white page/spark glyph inside
+      // Dark charcoal crayon border ring
+      if (dist > -size * 0.08 && dist <= 0.75) {
+        red = 51;
+        green = 65;
+        blue = 85;
+      }
+
+      // Draw crisp cream page/lines inside
       const nx = (x + 0.5) / width;
       const ny = (y + 0.5) / height;
       const inDoc = nx >= 0.28 && nx <= 0.72 && ny >= 0.22 && ny <= 0.78;
@@ -61,13 +68,13 @@ function createIconPng(size) {
 
       if (inDoc && !inDocCut) {
         if (inLine1 || inLine2 || inLine3) {
-          red = 37;
-          green = 99;
-          blue = 235;
+          red = 224;
+          green = 122;
+          blue = 95;
         } else {
           red = 255;
-          green = 255;
-          blue = 255;
+          green = 253;
+          blue = 247;
         }
       }
 

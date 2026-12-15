@@ -760,3 +760,94 @@ test('normalizer preserves dark SVG contrast on transparent body, CSS grid cards
     rmSync(userDataDir, { recursive: true, force: true });
   }
 });
+
+test('normalizer composites dark translucent cards, strips invisible light text, and inlines foreignObject styles', async () => {
+  const contrastHtml = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body>
+  <div id="turn" style="background: rgb(33, 33, 33); color: rgb(236, 236, 236);">
+    <p id="plain-p" style="color: rgb(236, 236, 236);">Readable paragraph text</p>
+    <div id="translucent-card" style="background: rgba(255, 255, 255, 0.12); border-radius: 10px; padding: 10px;">Dark card</div>
+    <svg width="180" height="80">
+      <foreignObject x="10" y="10" width="160" height="60">
+        <div xmlns="http://www.w3.org/1999/xhtml" style="color: rgb(240, 240, 240); text-align: center;">Mermaid Label</div>
+      </foreignObject>
+    </svg>
+  </div>
+  <pre id="c-out"></pre>
+  <script type="module">
+    import { normalizeElement } from '/dist/core/normalizer.js';
+    const res = await normalizeElement(document.getElementById('turn'), 'dark', 'c1');
+    document.getElementById('c-out').textContent = JSON.stringify({ html: res.html });
+  </script>
+</body>
+</html>`;
+
+  const server = createServer((req, res) => {
+    const reqPath = (req.url || '/').split('?')[0];
+    if (reqPath === '/contrast.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(contrastHtml);
+      return;
+    }
+    const abs = resolve(buildDir, `.${reqPath}`);
+    try {
+      const content = readFileSync(abs);
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[extname(abs)] || 'application/octet-stream' });
+      res.end(content);
+    } catch {
+      res.writeHead(404);
+      res.end('Not found');
+    }
+  });
+
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const userDataDir = mkdtempSync('/tmp/gptext-chrome-contrast-');
+
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/chromium',
+      [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--disable-breakpad',
+        `--user-data-dir=${userDataDir}`,
+        '--virtual-time-budget=3000',
+        '--dump-dom',
+        `http://127.0.0.1:${port}/contrast.html`,
+      ],
+      {
+        env: {
+          ...process.env,
+          HOME: userDataDir,
+          XDG_CONFIG_HOME: userDataDir,
+          XDG_CACHE_HOME: userDataDir,
+        },
+      }
+    );
+    const match = stdout.match(/<pre id="c-out">([\s\S]*?)<\/pre>/);
+    assert.ok(match && match[1]);
+    const decoded = match[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    const report = JSON.parse(decoded);
+
+    // Light inline color stripped from plain <p>
+    assert.equal(/id="plain-p"[^>]*color:/i.test(report.html), false);
+    // Translucent dark-mode card composited over #212121 -> dark solid rgb(60, 60, 60)
+    assert.match(report.html, /background(?:-color)?:\s*rgb\((5\d|6\d),\s*\1,\s*\1\)/);
+    // foreignObject child keeps explicit text-align and color
+    assert.match(report.html, /text-align:\s*center/);
+  } finally {
+    server.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});

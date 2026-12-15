@@ -43,11 +43,20 @@ declare namespace chrome {
     }
     function query(queryInfo: QueryInfo): Promise<Tab[]>;
     function create(createProperties: { url: string; active?: boolean }): Promise<Tab>;
+    function reload(tabId: number): Promise<void>;
     function sendMessage<T = unknown, R = unknown>(tabId: number, message: T): Promise<R>;
     function captureVisibleTab(
       windowId?: number,
       options?: { format?: 'jpeg' | 'png'; quality?: number }
     ): Promise<string>;
+    const onUpdated: {
+      addListener(
+        callback: (tabId: number, changeInfo: { status?: string }, tab: Tab) => void
+      ): void;
+      removeListener(
+        callback: (tabId: number, changeInfo: { status?: string }, tab: Tab) => void
+      ): void;
+    };
   }
 
   namespace scripting {

@@ -11,14 +11,27 @@ const NOISE_SELECTORS = [
     '[data-testid*="feedback"]',
     '[aria-label*="Copy" i]',
 ];
-function parseColorLuminance(color) {
+function parseRgba(color) {
     const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?/);
     if (!m)
         return null;
-    const alpha = m[4] !== undefined ? Number(m[4]) : 1;
-    if (alpha < 0.08)
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    if (a < 0.06)
         return null;
-    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+}
+function compositeOverBase(c, hostTheme) {
+    const base = hostTheme === 'dark' ? 33 : 255;
+    const r = Math.round(c.r * c.a + base * (1 - c.a));
+    const g = Math.round(c.g * c.a + base * (1 - c.a));
+    const b = Math.round(c.b * c.a + base * (1 - c.a));
+    return { r, g, b, css: `rgb(${r}, ${g}, ${b})` };
+}
+function parseColorLuminance(color, hostTheme = 'light') {
+    const parsed = parseRgba(color);
+    if (!parsed)
+        return null;
+    const { r, g, b } = parsed.a < 0.98 ? compositeOverBase(parsed, hostTheme) : parsed;
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 function detectSvgSurfaceTheme(liveSvg, fallbackTheme) {
@@ -28,18 +41,22 @@ function detectSvgSurfaceTheme(liveSvg, fallbackTheme) {
     // Walk up ancestors to check the actual painted background behind this SVG
     let cur = liveSvg;
     while (cur) {
-        const lum = parseColorLuminance(view.getComputedStyle(cur).backgroundColor);
+        const lum = parseColorLuminance(view.getComputedStyle(cur).backgroundColor, fallbackTheme);
         if (lum !== null) {
             return lum < 0.45 ? 'dark' : 'light';
         }
         cur = cur.parentElement;
     }
-    // Also check if the SVG contains bright/white text labels (indicating dark-mode SVG)
-    const textEls = Array.from(liveSvg.querySelectorAll('text, tspan'));
-    for (const t of textEls) {
-        const lum = parseColorLuminance(view.getComputedStyle(t).fill);
-        if (lum !== null && lum > 0.78) {
-            return 'dark';
+    // Also check if the SVG contains bright/white text or strokes (indicating dark-mode SVG)
+    const nodes = Array.from(liveSvg.querySelectorAll('text, tspan, path, rect, line'));
+    for (const node of nodes) {
+        const cs = view.getComputedStyle(node);
+        const candidates = node.matches('text, tspan') ? [cs.fill, cs.color] : [cs.stroke];
+        for (const c of candidates) {
+            const lum = parseColorLuminance(c, 'light');
+            if (lum !== null && lum > 0.62) {
+                return 'dark';
+            }
         }
     }
     return fallbackTheme;
@@ -261,7 +278,7 @@ async function inlineImages(liveRoot, clonedRoot) {
  * and CSS-based charts (e.g. bar charts, solver comparison cards) so they don't collapse
  * when moved outside ChatGPT's Tailwind stylesheet.
  */
-function inlineRichWidgetStyles(liveRoot, clonedRoot) {
+function inlineRichWidgetStyles(liveRoot, clonedRoot, hostTheme) {
     const view = liveRoot.ownerDocument.defaultView;
     if (!view)
         return;
@@ -280,14 +297,14 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         const role = live.getAttribute('role') || '';
         const isAriaTable = role === 'table' || role === 'row' || role === 'cell' || role === 'columnheader';
         const isGrid = cs.display === 'grid' || cs.display === 'inline-grid';
+        const bgLum = parseColorLuminance(cs.backgroundColor, hostTheme);
         const isFlexVisual = (cs.display === 'flex' || cs.display === 'inline-flex') &&
             live.children.length >= 2 &&
             !live.querySelector('h1, h2, h3, p + p') &&
             (parseFloat(cs.gap) > 0 ||
                 parseFloat(cs.borderTopWidth) > 0 ||
-                parseColorLuminance(cs.backgroundColor) !== null ||
+                bgLum !== null ||
                 Boolean(live.querySelector('svg, canvas, [role="progressbar"]')));
-        const bgLum = parseColorLuminance(cs.backgroundColor);
         const hasCardBox = bgLum !== null &&
             parseFloat(cs.borderRadius) >= 4 &&
             !live.querySelector('h1, h2, h3, p + p');
@@ -322,7 +339,11 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         }
         if (hasCardBox || isStyledEmptyBar) {
             if (bgLum !== null) {
-                cloned.style.backgroundColor = cs.backgroundColor;
+                const parsedBg = parseRgba(cs.backgroundColor);
+                const solidBg = parsedBg && parsedBg.a < 0.95
+                    ? compositeOverBase(parsedBg, hostTheme).css
+                    : cs.backgroundColor;
+                cloned.style.backgroundColor = solidBg;
                 if (bgLum < 0.45) {
                     cloned.style.color = '#f8fafc';
                 }
@@ -376,13 +397,19 @@ function stripNoise(root) {
             el.remove();
         }
     }
-    // Strip App Shell viewport-trapping styles on generic containers without breaking visual widgets
-    const styledEls = Array.from(root.querySelectorAll('div, span, section, article, p'));
+    // Strip App Shell viewport-trapping styles & invisible light inline colors on generic text
+    const styledEls = Array.from(root.querySelectorAll('div, span, section, article, p, td, th, li, h1, h2, h3, h4, strong, em, a'));
     for (const el of styledEls) {
         if (el.closest('svg, math, pre, .gptext-math, [data-gptext-visual]'))
             continue;
         if (el.hasAttribute('data-gptext-visual'))
             continue;
+        if (el.style.color) {
+            const colorLum = parseColorLuminance(el.style.color, 'light');
+            if (colorLum !== null && colorLum > 0.62) {
+                el.style.removeProperty('color');
+            }
+        }
         const pos = el.style.position;
         if (pos === 'fixed' || pos === 'sticky' || pos === 'absolute') {
             el.style.removeProperty('position');
@@ -463,7 +490,7 @@ export async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnaps
     const artifacts = [];
     // 0. Snapshot computed layout & card colors on custom HTML visualizations/grids
     //    BEFORE replacing canvases/iframes/SVGs so element indices stay 1:1.
-    inlineRichWidgetStyles(liveEl, clone);
+    inlineRichWidgetStyles(liveEl, clone, hostTheme);
     // 1. Snapshot live canvases BEFORE stripping/modifying DOM
     const liveCanvases = Array.from(liveEl.querySelectorAll('canvas'));
     const clonedCanvases = Array.from(clone.querySelectorAll('canvas'));

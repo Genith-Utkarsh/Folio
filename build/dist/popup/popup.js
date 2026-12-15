@@ -4,7 +4,7 @@ function renderUnsupported() {
     <div class="status-card">
       <div class="thread-title">Open a ChatGPT conversation</div>
       <div class="thread-meta">
-        Navigate to <strong>chatgpt.com</strong> and open any conversation with notes, tables, diagrams, or visualizations to export it to PDF, HTML, or Markdown.
+        Open any thread on <strong>chatgpt.com</strong> to auto-capture notes, tables, diagrams, and visualizations into your Crayon Sketchbook.
       </div>
     </div>
     <div class="actions">
@@ -39,19 +39,24 @@ function renderSupported(tabId, summary) {
     <div class="status-card">
       <div class="thread-title"></div>
       <div class="thread-meta">
-        ${summary.totalCount} messages (${summary.assistantCount} AI answers${visualCount > 0 ? ` • ${visualCount} with visuals/tables/code` : ''})
+        ${summary.totalCount} blocks (${summary.assistantCount} AI answers${visualCount > 0 ? ` • ${visualCount} with visuals/tables` : ''})
       </div>
     </div>
 
     <div class="actions">
-      <button id="export-assistant" class="btn btn-primary" type="button" ${summary.assistantCount === 0 ? 'disabled' : ''}>
-        <span>Export AI Notes Only</span>
-        <span class="btn-hint">${summary.assistantCount} blocks</span>
+      <button id="reload-auto-capture" class="btn btn-primary" type="button">
+        <span>Refresh &amp; Auto-Capture All</span>
+        <span class="btn-hint">Scroll + Diagrams</span>
       </button>
 
-      <button id="export-all" class="btn" type="button" ${summary.totalCount === 0 ? 'disabled' : ''}>
-        <span>Export Entire Conversation</span>
-        <span class="btn-hint">${summary.totalCount} blocks</span>
+      <button id="auto-capture-assistant" class="btn btn-secondary" type="button">
+        <span>Auto-Capture AI Answers</span>
+        <span class="btn-hint">Scroll + Fetch</span>
+      </button>
+
+      <button id="auto-capture-current" class="btn" type="button">
+        <span>Auto-Capture Full Chat (No Refresh)</span>
+        <span class="btn-hint">Scroll Now</span>
       </button>
 
       <button id="pick-on-page" class="btn" type="button" ${summary.totalCount === 0 ? 'disabled' : ''}>
@@ -68,12 +73,15 @@ function renderSupported(tabId, summary) {
             b.disabled = busy;
         });
     };
-    document.getElementById('export-assistant')?.addEventListener('click', async () => {
+    document.getElementById('reload-auto-capture')?.addEventListener('click', async () => {
         try {
             setBusy(true);
-            const res = await sendToTab(tabId, { type: 'CAPTURE_MESSAGES', mode: 'assistant' });
-            if (!res?.ok)
-                throw new Error(res?.error || 'Export failed');
+            // Fire-and-forget to service worker so popup can close while tab reloads and auto-scrolls
+            chrome.runtime.sendMessage({
+                type: 'RELOAD_AND_AUTO_CAPTURE',
+                tabId,
+                mode: 'all',
+            });
             window.close();
         }
         catch (err) {
@@ -81,12 +89,21 @@ function renderSupported(tabId, summary) {
             renderError(err instanceof Error ? err.message : String(err));
         }
     });
-    document.getElementById('export-all')?.addEventListener('click', async () => {
+    document.getElementById('auto-capture-assistant')?.addEventListener('click', async () => {
         try {
             setBusy(true);
-            const res = await sendToTab(tabId, { type: 'CAPTURE_MESSAGES', mode: 'all' });
-            if (!res?.ok)
-                throw new Error(res?.error || 'Export failed');
+            sendToTab(tabId, { type: 'AUTO_CAPTURE_THREAD', mode: 'assistant' }).catch(() => { });
+            window.close();
+        }
+        catch (err) {
+            setBusy(false);
+            renderError(err instanceof Error ? err.message : String(err));
+        }
+    });
+    document.getElementById('auto-capture-current')?.addEventListener('click', async () => {
+        try {
+            setBusy(true);
+            sendToTab(tabId, { type: 'AUTO_CAPTURE_THREAD', mode: 'all' }).catch(() => { });
             window.close();
         }
         catch (err) {
@@ -112,7 +129,7 @@ async function ensureContentScriptAndSummarize(tabId) {
         }
     }
     catch {
-        // Tab was probably already open before extension install/reload — inject dynamically
+        // Tab was already open before extension install/reload — inject dynamically
     }
     await chrome.scripting.insertCSS({
         target: { tabId },

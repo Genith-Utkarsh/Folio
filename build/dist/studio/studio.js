@@ -10,11 +10,17 @@ const densitySelect = document.getElementById('density-select');
 const diagramSelect = document.getElementById('diagram-select');
 const togglePrompts = document.getElementById('toggle-prompts');
 const toggleMdVisuals = document.getElementById('toggle-md-visuals');
+const zoomOutBtn = document.getElementById('btn-zoom-out');
+const zoomInBtn = document.getElementById('btn-zoom-in');
+const zoomLabel = document.getElementById('zoom-label');
+const toggleEditBtn = document.getElementById('btn-toggle-edit');
 const previewContainer = document.getElementById('studio-preview');
 const toastEl = document.getElementById('studio-toast');
 let thread = null;
 let excludedIds = new Set();
 let customFont = null;
+let zoomLevel = 1.0;
+let editMode = false;
 let toastTimer;
 function injectDocumentStyles() {
     const existing = document.getElementById('gptext-doc-styles');
@@ -49,6 +55,29 @@ function getActiveMessages() {
         return [];
     return thread.messages.filter((m) => !excludedIds.has(m.id));
 }
+function applyZoom() {
+    const pct = Math.round(zoomLevel * 100);
+    zoomLabel.textContent = `${pct}%`;
+    const article = previewContainer.querySelector('.doc-article');
+    if (article) {
+        article.style.zoom = String(zoomLevel);
+    }
+}
+function syncEditsFromDom() {
+    if (!thread)
+        return;
+    const sections = previewContainer.querySelectorAll('.doc-message[data-msg-id]');
+    for (const sec of Array.from(sections)) {
+        const id = sec.getAttribute('data-msg-id');
+        const body = sec.querySelector('.doc-body');
+        if (!id || !body)
+            continue;
+        const msg = thread.messages.find((m) => m.id === id);
+        if (msg) {
+            msg.html = body.innerHTML;
+        }
+    }
+}
 function renderPreview() {
     if (!thread)
         return;
@@ -81,7 +110,7 @@ function renderPreview() {
               Remove
             </button>
           </div>
-          <div class="doc-body">${resolved.html}</div>
+          <div class="doc-body"${editMode ? ' contenteditable="true"' : ''}>${resolved.html}</div>
         </section>
       `;
     })
@@ -106,6 +135,7 @@ function renderPreview() {
       ${artifactsHtml}
     </article>
   `;
+    applyZoom();
 }
 previewContainer.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-remove-id]');
@@ -114,9 +144,31 @@ previewContainer.addEventListener('click', (e) => {
     const id = btn.dataset.removeId;
     if (!id)
         return;
+    syncEditsFromDom();
     excludedIds.add(id);
     renderPreview();
     showToast('Section removed from export');
+});
+previewContainer.addEventListener('input', () => {
+    if (editMode) {
+        syncEditsFromDom();
+    }
+});
+zoomOutBtn.addEventListener('click', () => {
+    zoomLevel = Math.max(0.75, Math.round((zoomLevel - 0.1) * 100) / 100);
+    applyZoom();
+});
+zoomInBtn.addEventListener('click', () => {
+    zoomLevel = Math.min(1.6, Math.round((zoomLevel + 0.1) * 100) / 100);
+    applyZoom();
+});
+toggleEditBtn.addEventListener('click', () => {
+    syncEditsFromDom();
+    editMode = !editMode;
+    toggleEditBtn.classList.toggle('is-active', editMode);
+    toggleEditBtn.textContent = editMode ? 'Done Editing' : 'Edit Notes';
+    renderPreview();
+    showToast(editMode ? 'Edit mode ON — click any note text to edit' : 'Edits saved');
 });
 fontFileInput.addEventListener('change', async () => {
     const file = fontFileInput.files?.[0];
@@ -149,11 +201,13 @@ fontFileInput.addEventListener('change', async () => {
     }
 });
 document.getElementById('btn-print-pdf')?.addEventListener('click', () => {
+    syncEditsFromDom();
     window.print();
 });
 document.getElementById('btn-download-html')?.addEventListener('click', () => {
     if (!thread)
         return;
+    syncEditsFromDom();
     const docTitle = titleInput.value.trim() || thread.title;
     const html = buildStandaloneHtmlDocument(getActiveMessages(), thread.pageArtifacts, {
         title: docTitle,
@@ -172,6 +226,7 @@ document.getElementById('btn-download-html')?.addEventListener('click', () => {
 document.getElementById('btn-download-md')?.addEventListener('click', () => {
     if (!thread)
         return;
+    syncEditsFromDom();
     const docTitle = titleInput.value.trim() || thread.title;
     const md = buildMarkdownDocument(getActiveMessages(), thread.pageArtifacts, {
         title: docTitle,
@@ -186,6 +241,7 @@ document.getElementById('btn-download-md')?.addEventListener('click', () => {
 document.getElementById('btn-copy-md')?.addEventListener('click', async () => {
     if (!thread)
         return;
+    syncEditsFromDom();
     const docTitle = titleInput.value.trim() || thread.title;
     const md = buildMarkdownDocument(getActiveMessages(), thread.pageArtifacts, {
         title: docTitle,
@@ -198,9 +254,20 @@ document.getElementById('btn-copy-md')?.addEventListener('click', async () => {
     showToast('Markdown copied to clipboard');
 });
 [titleInput, themeSelect, fontSelect, densitySelect, diagramSelect, togglePrompts].forEach((el) => {
-    el.addEventListener('change', renderPreview);
+    el.addEventListener('change', () => {
+        syncEditsFromDom();
+        renderPreview();
+    });
 });
-titleInput.addEventListener('input', renderPreview);
+titleInput.addEventListener('input', () => {
+    if (!thread)
+        return;
+    const docTitle = titleInput.value.trim() || thread.title;
+    document.title = `${docTitle} — ChatNote Studio`;
+    const h1 = previewContainer.querySelector('.doc-title');
+    if (h1)
+        h1.textContent = docTitle;
+});
 async function init() {
     const params = new URLSearchParams(window.location.search);
     const captureId = params.get('captureId');

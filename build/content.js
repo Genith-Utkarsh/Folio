@@ -394,14 +394,27 @@ const NOISE_SELECTORS = [
     '[data-testid*="feedback"]',
     '[aria-label*="Copy" i]',
 ];
-function parseColorLuminance(color) {
+function parseRgba(color) {
     const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?/);
     if (!m)
         return null;
-    const alpha = m[4] !== undefined ? Number(m[4]) : 1;
-    if (alpha < 0.08)
+    const a = m[4] !== undefined ? Number(m[4]) : 1;
+    if (a < 0.06)
         return null;
-    const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+}
+function compositeOverBase(c, hostTheme) {
+    const base = hostTheme === 'dark' ? 33 : 255;
+    const r = Math.round(c.r * c.a + base * (1 - c.a));
+    const g = Math.round(c.g * c.a + base * (1 - c.a));
+    const b = Math.round(c.b * c.a + base * (1 - c.a));
+    return { r, g, b, css: `rgb(${r}, ${g}, ${b})` };
+}
+function parseColorLuminance(color, hostTheme = 'light') {
+    const parsed = parseRgba(color);
+    if (!parsed)
+        return null;
+    const { r, g, b } = parsed.a < 0.98 ? compositeOverBase(parsed, hostTheme) : parsed;
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 function detectSvgSurfaceTheme(liveSvg, fallbackTheme) {
@@ -411,18 +424,22 @@ function detectSvgSurfaceTheme(liveSvg, fallbackTheme) {
     // Walk up ancestors to check the actual painted background behind this SVG
     let cur = liveSvg;
     while (cur) {
-        const lum = parseColorLuminance(view.getComputedStyle(cur).backgroundColor);
+        const lum = parseColorLuminance(view.getComputedStyle(cur).backgroundColor, fallbackTheme);
         if (lum !== null) {
             return lum < 0.45 ? 'dark' : 'light';
         }
         cur = cur.parentElement;
     }
-    // Also check if the SVG contains bright/white text labels (indicating dark-mode SVG)
-    const textEls = Array.from(liveSvg.querySelectorAll('text, tspan'));
-    for (const t of textEls) {
-        const lum = parseColorLuminance(view.getComputedStyle(t).fill);
-        if (lum !== null && lum > 0.78) {
-            return 'dark';
+    // Also check if the SVG contains bright/white text or strokes (indicating dark-mode SVG)
+    const nodes = Array.from(liveSvg.querySelectorAll('text, tspan, path, rect, line'));
+    for (const node of nodes) {
+        const cs = view.getComputedStyle(node);
+        const candidates = node.matches('text, tspan') ? [cs.fill, cs.color] : [cs.stroke];
+        for (const c of candidates) {
+            const lum = parseColorLuminance(c, 'light');
+            if (lum !== null && lum > 0.62) {
+                return 'dark';
+            }
         }
     }
     return fallbackTheme;
@@ -644,7 +661,7 @@ async function inlineImages(liveRoot, clonedRoot) {
  * and CSS-based charts (e.g. bar charts, solver comparison cards) so they don't collapse
  * when moved outside ChatGPT's Tailwind stylesheet.
  */
-function inlineRichWidgetStyles(liveRoot, clonedRoot) {
+function inlineRichWidgetStyles(liveRoot, clonedRoot, hostTheme) {
     const view = liveRoot.ownerDocument.defaultView;
     if (!view)
         return;
@@ -663,14 +680,14 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         const role = live.getAttribute('role') || '';
         const isAriaTable = role === 'table' || role === 'row' || role === 'cell' || role === 'columnheader';
         const isGrid = cs.display === 'grid' || cs.display === 'inline-grid';
+        const bgLum = parseColorLuminance(cs.backgroundColor, hostTheme);
         const isFlexVisual = (cs.display === 'flex' || cs.display === 'inline-flex') &&
             live.children.length >= 2 &&
             !live.querySelector('h1, h2, h3, p + p') &&
             (parseFloat(cs.gap) > 0 ||
                 parseFloat(cs.borderTopWidth) > 0 ||
-                parseColorLuminance(cs.backgroundColor) !== null ||
+                bgLum !== null ||
                 Boolean(live.querySelector('svg, canvas, [role="progressbar"]')));
-        const bgLum = parseColorLuminance(cs.backgroundColor);
         const hasCardBox = bgLum !== null &&
             parseFloat(cs.borderRadius) >= 4 &&
             !live.querySelector('h1, h2, h3, p + p');
@@ -705,7 +722,11 @@ function inlineRichWidgetStyles(liveRoot, clonedRoot) {
         }
         if (hasCardBox || isStyledEmptyBar) {
             if (bgLum !== null) {
-                cloned.style.backgroundColor = cs.backgroundColor;
+                const parsedBg = parseRgba(cs.backgroundColor);
+                const solidBg = parsedBg && parsedBg.a < 0.95
+                    ? compositeOverBase(parsedBg, hostTheme).css
+                    : cs.backgroundColor;
+                cloned.style.backgroundColor = solidBg;
                 if (bgLum < 0.45) {
                     cloned.style.color = '#f8fafc';
                 }
@@ -759,13 +780,19 @@ function stripNoise(root) {
             el.remove();
         }
     }
-    // Strip App Shell viewport-trapping styles on generic containers without breaking visual widgets
-    const styledEls = Array.from(root.querySelectorAll('div, span, section, article, p'));
+    // Strip App Shell viewport-trapping styles & invisible light inline colors on generic text
+    const styledEls = Array.from(root.querySelectorAll('div, span, section, article, p, td, th, li, h1, h2, h3, h4, strong, em, a'));
     for (const el of styledEls) {
         if (el.closest('svg, math, pre, .gptext-math, [data-gptext-visual]'))
             continue;
         if (el.hasAttribute('data-gptext-visual'))
             continue;
+        if (el.style.color) {
+            const colorLum = parseColorLuminance(el.style.color, 'light');
+            if (colorLum !== null && colorLum > 0.62) {
+                el.style.removeProperty('color');
+            }
+        }
         const pos = el.style.position;
         if (pos === 'fixed' || pos === 'sticky' || pos === 'absolute') {
             el.style.removeProperty('position');
@@ -846,7 +873,7 @@ async function normalizeElement(liveEl, hostTheme, idPrefix, captureSnapshot) {
     const artifacts = [];
     // 0. Snapshot computed layout & card colors on custom HTML visualizations/grids
     //    BEFORE replacing canvases/iframes/SVGs so element indices stay 1:1.
-    inlineRichWidgetStyles(liveEl, clone);
+    inlineRichWidgetStyles(liveEl, clone, hostTheme);
     // 1. Snapshot live canvases BEFORE stripping/modifying DOM
     const liveCanvases = Array.from(liveEl.querySelectorAll('canvas'));
     const clonedCanvases = Array.from(clone.querySelectorAll('canvas'));
@@ -1206,6 +1233,7 @@ function ensureToolbar() {
     <button type="button" class="gptext-btn" data-action="all">Select All</button>
     <button type="button" class="gptext-btn" data-action="assistant">AI Answers Only</button>
     <button type="button" class="gptext-btn" data-action="clear">Clear</button>
+    <button type="button" class="gptext-btn gptext-btn-accent" data-action="auto">Auto-Scroll Capture</button>
     <button type="button" class="gptext-btn gptext-btn-primary" data-action="export">Export Selected</button>
     <button type="button" class="gptext-btn" data-action="close">Exit</button>
     <div class="gptext-toolbar-status" hidden></div>
@@ -1235,6 +1263,9 @@ function ensureToolbar() {
             }
             else if (action === 'close') {
                 setSelectionMode(false);
+            }
+            else if (action === 'auto') {
+                await autoCaptureThread('all');
             }
             else if (action === 'export') {
                 const picked = nodes.filter((n) => selectedIds.has(n.id)).map((n) => n.id);
@@ -1346,6 +1377,224 @@ async function captureRegionSnapshot(el) {
         checkboxes.forEach((c) => (c.style.visibility = ''));
     }
 }
+function findScrollableContainer() {
+    const main = document.querySelector('main') || document.body;
+    const candidates = [main, ...Array.from(main.querySelectorAll('div, section'))];
+    let best = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+        const cs = window.getComputedStyle(el);
+        const scrollable = cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay';
+        const diff = el.scrollHeight - el.clientHeight;
+        if (scrollable && diff > 40 && el.clientHeight > 180) {
+            const score = diff + el.clientHeight;
+            if (score > bestScore) {
+                bestScore = score;
+                best = el;
+            }
+        }
+    }
+    return best || document.scrollingElement || document.documentElement;
+}
+function stableNodeKey(node) {
+    if (!node.id.startsWith('turn-')) {
+        return node.id;
+    }
+    const snippet = (node.contentElement.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+    return `${node.role}:${snippet}`;
+}
+async function waitForVisibleMedia(nodes, timeoutMs = 1100) {
+    const pendingImgs = nodes.flatMap((n) => Array.from(n.contentElement.querySelectorAll('img')).filter((img) => !img.complete));
+    if (pendingImgs.length === 0)
+        return;
+    await Promise.race([
+        Promise.all(pendingImgs.map((img) => new Promise((resolve) => {
+            img.addEventListener('load', () => resolve(), { once: true });
+            img.addEventListener('error', () => resolve(), { once: true });
+        }))),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+}
+function messageRichness(msg) {
+    return (msg.html.length +
+        msg.stats.svgs * 500 +
+        msg.stats.canvases * 500 +
+        msg.stats.tables * 300 +
+        msg.stats.images * 300 +
+        msg.artifacts.length * 600);
+}
+async function autoCaptureThread(mode) {
+    if (isExporting) {
+        throw new Error('Capture already in progress');
+    }
+    isExporting = true;
+    let cancelled = false;
+    let finishEarly = false;
+    const progressPill = document.createElement('div');
+    progressPill.className = 'gptext-progress-pill';
+    progressPill.innerHTML = `
+    <span class="gptext-progress-dot"></span>
+    <span class="gptext-progress-text">Preparing auto-capture…</span>
+    <button type="button" class="gptext-btn" data-p-action="finish">Export Now</button>
+    <button type="button" class="gptext-btn" data-p-action="cancel">Cancel</button>
+  `;
+    progressPill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const btn = e.target.closest('button[data-p-action]');
+        if (!btn)
+            return;
+        if (btn.dataset.pAction === 'cancel')
+            cancelled = true;
+        if (btn.dataset.pAction === 'finish')
+            finishEarly = true;
+    });
+    document.body.appendChild(progressPill);
+    const setProgress = (msg) => {
+        const t = progressPill.querySelector('.gptext-progress-text');
+        if (t)
+            t.textContent = msg;
+    };
+    const prevFabDisplay = fabEl?.style.display || '';
+    if (fabEl)
+        fabEl.style.display = 'none';
+    if (toolbarEl)
+        toolbarEl.style.display = 'none';
+    try {
+        // Wait briefly if the page just reloaded and ChatGPT is still mounting messages
+        for (let waitIdx = 0; waitIdx < 16; waitIdx++) {
+            if (cancelled)
+                throw new Error('Auto-capture cancelled');
+            if (chatGPTAdapter.getMessages(document).length > 0)
+                break;
+            setProgress('Waiting for ChatGPT thread to load…');
+            await new Promise((r) => setTimeout(r, 400));
+        }
+        const hostTheme = chatGPTAdapter.detectTheme(document);
+        const scroller = findScrollableContainer();
+        const originalScrollTop = scroller.scrollTop;
+        const capturedMap = new Map();
+        const orderedKeys = [];
+        // Scroll to very top first
+        scroller.scrollTo({ top: 0, behavior: 'auto' });
+        await new Promise((r) => setTimeout(r, 450));
+        const maxScroll = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const stepSize = Math.max(260, Math.round((scroller.clientHeight || window.innerHeight) * 0.72));
+        let currentTop = 0;
+        let safetySteps = 0;
+        while (!cancelled && !finishEarly && safetySteps < 180) {
+            safetySteps++;
+            scroller.scrollTo({ top: currentTop, behavior: 'auto' });
+            await new Promise((r) => setTimeout(r, 260));
+            const allVisible = chatGPTAdapter.getMessages(document).filter((node) => {
+                const rect = node.turnElement.getBoundingClientRect();
+                return rect.bottom > -80 && rect.top < window.innerHeight + 80;
+            });
+            const targetNodes = mode === 'assistant' ? allVisible.filter((n) => n.role === 'assistant') : allVisible;
+            const hasRichVisuals = targetNodes.some((n) => Boolean(n.contentElement.querySelector('svg, canvas, iframe, table, img')));
+            if (hasRichVisuals) {
+                setProgress(`Waiting for diagrams/tables to render… (${capturedMap.size} captured)`);
+                await waitForVisibleMedia(targetNodes, 1000);
+                await new Promise((r) => setTimeout(r, 600));
+            }
+            else {
+                const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
+                setProgress(`Scrolling & capturing… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
+            }
+            for (const node of targetNodes) {
+                if (cancelled || finishEarly)
+                    break;
+                const key = stableNodeKey(node);
+                const normalized = await normalizeMessageNode(node, hostTheme, captureRegionSnapshot);
+                const existing = capturedMap.get(key);
+                if (!existing) {
+                    orderedKeys.push(key);
+                    capturedMap.set(key, normalized);
+                }
+                else if (messageRichness(normalized) > messageRichness(existing)) {
+                    capturedMap.set(key, { ...normalized, index: existing.index });
+                }
+            }
+            const endTop = maxScroll();
+            if (currentTop >= endTop)
+                break;
+            currentTop = Math.min(endTop, currentTop + stepSize);
+        }
+        if (cancelled) {
+            throw new Error('Auto-capture cancelled.');
+        }
+        // Restore user's scroll position
+        scroller.scrollTo({ top: originalScrollTop, behavior: 'auto' });
+        const capturedMessages = orderedKeys
+            .map((k, i) => {
+            const msg = capturedMap.get(k);
+            return msg ? { ...msg, index: i } : null;
+        })
+            .filter((m) => Boolean(m));
+        if (capturedMessages.length === 0) {
+            throw new Error('No messages found during auto-capture.');
+        }
+        setProgress('Finalizing visualizations & opening Studio…');
+        const pageArtifacts = [];
+        const sidePanels = chatGPTAdapter.getSidePanels(document);
+        for (const panel of sidePanels) {
+            const normalizedPanel = await normalizeElement(panel.element, hostTheme, panel.id, captureRegionSnapshot);
+            pageArtifacts.push({
+                id: panel.id,
+                title: panel.title,
+                kind: 'code-canvas',
+                srcdoc: `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:system-ui,sans-serif;padding:24px;line-height:1.6;max-width:900px;margin:auto;}pre{overflow:auto;padding:12px;background:#0f172a;color:#e2e8f0;border-radius:8px;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #cbd5e1;padding:6px 10px;}</style></head><body>${normalizedPanel.html}</body></html>`,
+                sourceCode: normalizedPanel.html,
+            });
+            pageArtifacts.push(...normalizedPanel.artifacts);
+        }
+        try {
+            const frameRes = await chrome.runtime.sendMessage({
+                type: 'COLLECT_SANDBOX_FRAMES',
+            });
+            if (frameRes?.ok && Array.isArray(frameRes.data)) {
+                pageArtifacts.push(...frameRes.data);
+            }
+        }
+        catch {
+            // Non-fatal
+        }
+        const captureId = `capture_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const payload = {
+            captureId,
+            platform: 'chatgpt',
+            title: chatGPTAdapter.getTitle(document),
+            sourceUrl: window.location.href,
+            capturedAt: new Date().toISOString(),
+            hostTheme,
+            messages: capturedMessages,
+            pageArtifacts,
+        };
+        await chrome.storage.local.set({ [captureId]: payload });
+        const openRes = await chrome.runtime.sendMessage({
+            type: 'OPEN_STUDIO',
+            captureId,
+        });
+        if (!openRes?.ok) {
+            throw new Error(openRes?.error || 'Could not open Export Studio tab.');
+        }
+        if (selectionMode) {
+            setSelectionMode(false);
+        }
+        return { captureId, messageCount: capturedMessages.length };
+    }
+    finally {
+        progressPill.remove();
+        isExporting = false;
+        if (fabEl)
+            fabEl.style.display = selectionMode ? 'none' : prevFabDisplay || 'inline-flex';
+        if (toolbarEl)
+            toolbarEl.style.display = '';
+        syncToolbarState(chatGPTAdapter.getMessages(document));
+    }
+}
 async function captureAndOpenStudio(mode, messageIds) {
     if (isExporting) {
         throw new Error('Capture already in progress');
@@ -1450,6 +1699,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     if (message.type === 'CAPTURE_MESSAGES') {
         captureAndOpenStudio(message.mode, message.messageIds)
+            .then((res) => sendResponse({ ok: true, data: res }))
+            .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return true;
+    }
+    if (message.type === 'AUTO_CAPTURE_THREAD') {
+        autoCaptureThread(message.mode)
             .then((res) => sendResponse({ ok: true, data: res }))
             .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;
