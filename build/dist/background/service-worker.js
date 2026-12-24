@@ -170,7 +170,7 @@ async function fetchFrameHtml(url) {
         return null;
     }
 }
-async function reloadAndAutoCapture(tabId, mode) {
+async function reloadAndAutoCapture(tabId, mode, speed = 'balanced') {
     await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
             chrome.tabs.onUpdated.removeListener(listener);
@@ -204,6 +204,7 @@ async function reloadAndAutoCapture(tabId, mode) {
             const res = await chrome.tabs.sendMessage(tabId, {
                 type: 'AUTO_CAPTURE_THREAD',
                 mode,
+                speed,
             });
             if (res?.ok)
                 return;
@@ -241,7 +242,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
     }
     if (message.type === 'RELOAD_AND_AUTO_CAPTURE') {
-        reloadAndAutoCapture(message.tabId, message.mode)
+        reloadAndAutoCapture(message.tabId, message.mode, message.speed || 'balanced')
+            .then(() => sendResponse({ ok: true }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+    }
+    if (message.type === 'SAVE_AND_OPEN_STUDIO') {
+        const { captureId } = message.payload;
+        chrome.storage.local
+            .set({ [captureId]: message.payload })
+            .then(() => pruneOldCaptures(captureId))
+            .then(() => {
+            const url = chrome.runtime.getURL(`studio/export.html?captureId=${encodeURIComponent(captureId)}`);
+            return chrome.tabs.create({ url, active: true });
+        })
             .then(() => sendResponse({ ok: true }))
             .catch((err) => sendResponse({ ok: false, error: String(err) }));
         return true;

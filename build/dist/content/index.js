@@ -1,5 +1,94 @@
 import { chatGPTAdapter } from '../adapters/chatgpt.js';
 import { normalizeElement, normalizeMessageNode } from '../core/normalizer.js';
+const SCROLL_SPEED_KEY = 'folio_scroll_speed';
+const SCROLL_PRESETS = {
+    slow: {
+        label: 'Slow',
+        stepRatio: 0.55,
+        minWaitMs: 380,
+        quietMs: 480,
+        maxWaitMs: 4500,
+        visualDwellMs: 950,
+        mediaTimeoutMs: 2500,
+        topSettleMs: 750,
+        maxTopRetries: 5,
+        bottomSettleMs: 700,
+        bottomRetries: 3,
+        maxSteps: 360,
+    },
+    balanced: {
+        label: 'Balanced',
+        stepRatio: 0.72,
+        minWaitMs: 200,
+        quietMs: 280,
+        maxWaitMs: 2800,
+        visualDwellMs: 550,
+        mediaTimeoutMs: 1400,
+        topSettleMs: 450,
+        maxTopRetries: 3,
+        bottomSettleMs: 450,
+        bottomRetries: 2,
+        maxSteps: 260,
+    },
+    fast: {
+        label: 'Fast',
+        stepRatio: 0.88,
+        minWaitMs: 90,
+        quietMs: 140,
+        maxWaitMs: 1200,
+        visualDwellMs: 250,
+        mediaTimeoutMs: 700,
+        topSettleMs: 220,
+        maxTopRetries: 1,
+        bottomSettleMs: 250,
+        bottomRetries: 1,
+        maxSteps: 200,
+    },
+};
+let currentScrollSpeed = 'balanced';
+function assertExtensionContext() {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
+        throw new Error('Folio was reloaded — please refresh this ChatGPT tab (Ctrl+R) and try again.');
+    }
+}
+async function saveAndOpenStudio(payload) {
+    assertExtensionContext();
+    if (chrome.storage?.local) {
+        await chrome.storage.local.set({ [payload.captureId]: payload });
+        const openRes = await chrome.runtime.sendMessage({
+            type: 'OPEN_STUDIO',
+            captureId: payload.captureId,
+        });
+        if (!openRes?.ok) {
+            throw new Error(openRes?.error || 'Could not open Folio Studio tab.');
+        }
+        return;
+    }
+    // Fallback if content-script storage API is unavailable
+    const fallbackRes = await chrome.runtime.sendMessage({
+        type: 'SAVE_AND_OPEN_STUDIO',
+        payload,
+    });
+    if (!fallbackRes?.ok) {
+        throw new Error(fallbackRes?.error || 'Could not save and open Folio Studio tab.');
+    }
+}
+async function loadSavedScrollSpeed() {
+    try {
+        if (typeof chrome === 'undefined' || !chrome.runtime?.id || !chrome.storage?.local) {
+            return currentScrollSpeed;
+        }
+        const stored = await chrome.storage.local.get(SCROLL_SPEED_KEY);
+        const val = stored[SCROLL_SPEED_KEY];
+        if (val === 'slow' || val === 'balanced' || val === 'fast') {
+            currentScrollSpeed = val;
+        }
+    }
+    catch {
+        // ignore storage errors
+    }
+    return currentScrollSpeed;
+}
 let selectionMode = false;
 const selectedIds = new Set();
 let currentUrl = window.location.href;
@@ -199,11 +288,33 @@ function ensureToolbar() {
     <button type="button" class="gptext-btn" data-action="all">Select All</button>
     <button type="button" class="gptext-btn" data-action="assistant">AI Answers Only</button>
     <button type="button" class="gptext-btn" data-action="clear">Clear</button>
+    <select class="gptext-speed-select" data-role="speed" title="Auto-scroll speed (use Slow for very long chats)">
+      <option value="slow">Slow</option>
+      <option value="balanced" selected>Balanced</option>
+      <option value="fast">Fast</option>
+    </select>
     <button type="button" class="gptext-btn gptext-btn-accent" data-action="auto">Auto-Scroll Capture</button>
     <button type="button" class="gptext-btn gptext-btn-primary" data-action="export">Export Selected</button>
     <button type="button" class="gptext-btn" data-action="close">Exit</button>
     <div class="gptext-toolbar-status" hidden></div>
   `;
+    const speedSelect = bar.querySelector('select[data-role="speed"]');
+    if (speedSelect) {
+        speedSelect.value = currentScrollSpeed;
+        loadSavedScrollSpeed().then((s) => {
+            speedSelect.value = s;
+        });
+        speedSelect.addEventListener('change', (ev) => {
+            ev.stopPropagation();
+            const val = speedSelect.value;
+            if (val === 'slow' || val === 'balanced' || val === 'fast') {
+                currentScrollSpeed = val;
+                if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.local) {
+                    chrome.storage.local.set({ [SCROLL_SPEED_KEY]: val }).catch(() => { });
+                }
+            }
+        });
+    }
     bar.addEventListener('click', async (e) => {
         e.stopPropagation();
         const target = e.target.closest('button[data-action]');
@@ -231,7 +342,7 @@ function ensureToolbar() {
                 setSelectionMode(false);
             }
             else if (action === 'auto') {
-                await autoCaptureThread('all');
+                await autoCaptureThread('all', currentScrollSpeed);
             }
             else if (action === 'export') {
                 const picked = nodes.filter((n) => selectedIds.has(n.id)).map((n) => n.id);
@@ -390,11 +501,125 @@ function stableNodeKey(node) {
     if (!node.id.startsWith('turn-')) {
         return node.id;
     }
-    const snippet = (node.contentElement.textContent || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 80);
-    return `${node.role}:${snippet}`;
+    const normalized = (node.contentElement.textContent || '').replace(/\s+/g, ' ').trim();
+    const start = normalized.slice(0, 64);
+    const end = normalized.length > 64 ? normalized.slice(-40) : '';
+    const visuals = node.contentElement.querySelectorAll('svg, canvas, iframe, table, img').length;
+    return `${node.role}:${normalized.length}:${visuals}:${start}|${end}`;
+}
+function isSkeletonNode(node) {
+    const el = node.contentElement;
+    if (el.querySelector('[aria-busy="true"], [class*="skeleton"]')) {
+        const textLen = (el.textContent || '').replace(/\s+/g, ' ').trim().length;
+        if (textLen < 40 && !el.querySelector('svg, canvas, iframe, table, img')) {
+            return true;
+        }
+    }
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (/^(loading|thinking|searching|generating)[\s.…]*$/i.test(text) &&
+        !el.querySelector('svg, canvas, iframe, table, img')) {
+        return true;
+    }
+    return false;
+}
+function hasActiveLoaders(scroller) {
+    const selectors = [
+        '[aria-busy="true"]',
+        '[role="progressbar"]',
+        '[data-testid*="loading" i]',
+        '[data-testid*="spinner" i]',
+        '[class*="animate-spin"]',
+        '[class*="animate-pulse"]',
+        '[class*="skeleton"]',
+    ].join(', ');
+    const matches = scroller.querySelectorAll(selectors);
+    for (const el of Array.from(matches)) {
+        if (el.closest('.gptext-progress-pill, .gptext-toolbar, .gptext-fab'))
+            continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+/**
+ * Waits until ChatGPT stops mutating DOM / growing scrollHeight and active loaders clear,
+ * bounded by preset.maxWaitMs so we never stall forever on a spinning animation.
+ */
+async function waitForContentToSettle(scroller, preset, isStopped, onWaiting) {
+    const start = Date.now();
+    let lastActivityAt = start;
+    let lastHeight = scroller.scrollHeight;
+    let sawActivity = false;
+    const observer = new MutationObserver(() => {
+        lastActivityAt = Date.now();
+        sawActivity = true;
+    });
+    observer.observe(scroller, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+    });
+    try {
+        while (!isStopped()) {
+            const now = Date.now();
+            const elapsed = now - start;
+            const curHeight = scroller.scrollHeight;
+            if (curHeight !== lastHeight) {
+                lastHeight = curHeight;
+                lastActivityAt = now;
+                sawActivity = true;
+            }
+            const loading = hasActiveLoaders(scroller);
+            if (loading) {
+                lastActivityAt = now;
+                sawActivity = true;
+                onWaiting?.();
+            }
+            if (elapsed >= preset.minWaitMs && !loading && now - lastActivityAt >= preset.quietMs) {
+                break;
+            }
+            if (elapsed >= preset.maxWaitMs) {
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 90));
+        }
+    }
+    finally {
+        observer.disconnect();
+    }
+    return sawActivity;
+}
+/**
+ * Inserts a newly discovered message key into orderedKeys preserving actual DOM order
+ * relative to any already-captured keys currently present in the DOM.
+ */
+function insertKeyInOrder(orderedKeys, key, allCurrentKeys) {
+    if (orderedKeys.includes(key))
+        return;
+    const domIdx = allCurrentKeys.indexOf(key);
+    if (domIdx === -1) {
+        orderedKeys.push(key);
+        return;
+    }
+    // Find the first already-captured key that appears AFTER this node in the live DOM
+    for (let j = domIdx + 1; j < allCurrentKeys.length; j++) {
+        const nextExistingIdx = orderedKeys.indexOf(allCurrentKeys[j]);
+        if (nextExistingIdx !== -1) {
+            orderedKeys.splice(nextExistingIdx, 0, key);
+            return;
+        }
+    }
+    // Otherwise place it right after the last already-captured key that appears BEFORE it
+    for (let j = domIdx - 1; j >= 0; j--) {
+        const prevExistingIdx = orderedKeys.indexOf(allCurrentKeys[j]);
+        if (prevExistingIdx !== -1) {
+            orderedKeys.splice(prevExistingIdx + 1, 0, key);
+            return;
+        }
+    }
+    orderedKeys.push(key);
 }
 async function waitForVisibleMedia(nodes, timeoutMs = 1100) {
     const pendingImgs = nodes.flatMap((n) => Array.from(n.contentElement.querySelectorAll('img')).filter((img) => !img.complete));
@@ -422,18 +647,24 @@ function liveNodeSignature(node) {
     const visuals = el.querySelectorAll('svg, canvas, iframe, table, img').length;
     return `${textLen}:${visuals}`;
 }
-async function autoCaptureThread(mode) {
+async function autoCaptureThread(mode, speed) {
+    assertExtensionContext();
     if (isExporting) {
         throw new Error('Capture already in progress');
     }
+    const resolvedSpeed = speed === 'slow' || speed === 'balanced' || speed === 'fast'
+        ? speed
+        : await loadSavedScrollSpeed();
+    const preset = SCROLL_PRESETS[resolvedSpeed];
     isExporting = true;
     let cancelled = false;
     let finishEarly = false;
+    const isStopped = () => cancelled || finishEarly;
     const progressPill = document.createElement('div');
     progressPill.className = 'gptext-progress-pill';
     progressPill.innerHTML = `
     <span class="gptext-progress-dot"></span>
-    <span class="gptext-progress-text">Folio: Preparing auto-capture…</span>
+    <span class="gptext-progress-text">Folio (${preset.label}): Preparing auto-capture…</span>
     <button type="button" class="gptext-btn" data-p-action="finish">Export Now</button>
     <button type="button" class="gptext-btn" data-p-action="cancel">Cancel</button>
   `;
@@ -460,13 +691,13 @@ async function autoCaptureThread(mode) {
         toolbarEl.style.display = 'none';
     try {
         // Wait briefly if the page just reloaded and ChatGPT is still mounting messages
-        for (let waitIdx = 0; waitIdx < 24; waitIdx++) {
+        for (let waitIdx = 0; waitIdx < 30; waitIdx++) {
             if (cancelled)
                 throw new Error('Auto-capture cancelled');
             if (chatGPTAdapter.getMessages(document).length > 0)
                 break;
-            setProgress('Folio: Waiting for ChatGPT thread…');
-            await new Promise((r) => setTimeout(r, 220));
+            setProgress(`Folio (${preset.label}): Waiting for ChatGPT thread…`);
+            await new Promise((r) => setTimeout(r, 250));
         }
         const hostTheme = chatGPTAdapter.detectTheme(document);
         const scroller = findScrollableContainer();
@@ -475,65 +706,119 @@ async function autoCaptureThread(mode) {
         const capturedMap = new Map();
         const signatureMap = new Map();
         const orderedKeys = [];
-        // Scroll to very top first
-        scroller.scrollTo({ top: 0, behavior: 'auto' });
-        await new Promise((r) => setTimeout(r, 220));
-        const maxScroll = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        const stepSize = Math.max(360, Math.round((scroller.clientHeight || window.innerHeight) * 0.88));
-        let currentTop = 0;
-        let safetySteps = 0;
-        while (!cancelled && !finishEarly && safetySteps < 200) {
-            safetySteps++;
-            scroller.scrollTo({ top: currentTop, behavior: 'auto' });
-            await new Promise((r) => setTimeout(r, 110));
-            const allVisible = chatGPTAdapter.getMessages(document).filter((node) => {
-                const rect = node.turnElement.getBoundingClientRect();
-                return rect.bottom > -80 && rect.top < window.innerHeight + 80;
-            });
-            const targetNodes = mode === 'assistant' ? allVisible.filter((n) => n.role === 'assistant') : allVisible;
+        const captureNodeList = async (nodes, orderedDomKeys, waitVisuals) => {
+            const targetNodes = mode === 'assistant' ? nodes.filter((n) => n.role === 'assistant') : nodes;
             const nodesToCapture = targetNodes.filter((n) => {
+                if (isSkeletonNode(n))
+                    return false;
                 const key = stableNodeKey(n);
                 return signatureMap.get(key) !== liveNodeSignature(n);
             });
-            if (nodesToCapture.length > 0) {
-                const hasRichVisuals = nodesToCapture.some((n) => Boolean(n.contentElement.querySelector('svg, canvas, iframe, table, img')));
-                if (hasRichVisuals) {
-                    setProgress(`Folio: Capturing diagrams & visuals… (${capturedMap.size} blocks)`);
-                    await waitForVisibleMedia(nodesToCapture, 750);
-                    await new Promise((r) => setTimeout(r, 340));
+            if (nodesToCapture.length === 0)
+                return;
+            if (waitVisuals) {
+                const visibleVisualNodes = nodesToCapture.filter((n) => {
+                    const rect = n.turnElement.getBoundingClientRect();
+                    const inView = rect.bottom > -80 && rect.top < window.innerHeight + 80;
+                    return (inView &&
+                        Boolean(n.contentElement.querySelector('svg, canvas, iframe, table, img')));
+                });
+                if (visibleVisualNodes.length > 0) {
+                    setProgress(`Folio (${preset.label}): Waiting for diagrams & visuals… (${capturedMap.size} blocks)`);
+                    await waitForVisibleMedia(visibleVisualNodes, preset.mediaTimeoutMs);
+                    await new Promise((r) => setTimeout(r, preset.visualDwellMs));
                 }
-                else {
-                    const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
-                    setProgress(`Folio: Capturing… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
+            }
+            for (const node of nodesToCapture) {
+                if (isStopped())
+                    break;
+                const key = stableNodeKey(node);
+                const normalized = await normalizeMessageNode(node, hostTheme, snapshotter, fetchFrameHtmlFromBg);
+                const existing = capturedMap.get(key);
+                signatureMap.set(key, liveNodeSignature(node));
+                if (!existing) {
+                    insertKeyInOrder(orderedKeys, key, orderedDomKeys);
+                    capturedMap.set(key, normalized);
                 }
-                for (const node of nodesToCapture) {
-                    if (cancelled || finishEarly)
-                        break;
-                    const key = stableNodeKey(node);
-                    const normalized = await normalizeMessageNode(node, hostTheme, snapshotter, fetchFrameHtmlFromBg);
-                    const existing = capturedMap.get(key);
-                    signatureMap.set(key, liveNodeSignature(node));
-                    if (!existing) {
-                        orderedKeys.push(key);
-                        capturedMap.set(key, normalized);
-                    }
-                    else if (messageRichness(normalized) >= messageRichness(existing)) {
-                        capturedMap.set(key, { ...normalized, index: existing.index });
-                    }
+                else if (messageRichness(normalized) >= messageRichness(existing)) {
+                    capturedMap.set(key, { ...normalized, index: existing.index });
+                }
+            }
+        };
+        // 1. Scroll to very top and wait if ChatGPT prepends older messages lazily
+        let prevTopHeight = scroller.scrollHeight;
+        for (let topTry = 0; topTry < preset.maxTopRetries && !isStopped(); topTry++) {
+            setProgress(`Folio (${preset.label}): Loading top of chat…`);
+            scroller.scrollTo({ top: 0, behavior: 'auto' });
+            await new Promise((r) => setTimeout(r, preset.topSettleMs));
+            await waitForContentToSettle(scroller, preset, isStopped, () => {
+                setProgress(`Folio (${preset.label}): Waiting for older messages to load…`);
+            });
+            const nextHeight = scroller.scrollHeight;
+            if (nextHeight <= prevTopHeight + 40)
+                break;
+            prevTopHeight = nextHeight;
+        }
+        const maxScroll = () => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const stepSize = Math.max(240, Math.round((scroller.clientHeight || window.innerHeight) * preset.stepRatio));
+        let currentTop = 0;
+        let safetySteps = 0;
+        let bottomChecks = 0;
+        // 2. Step down carefully, pausing whenever ChatGPT loads new content or height grows
+        while (!isStopped() && safetySteps < preset.maxSteps) {
+            safetySteps++;
+            const heightBeforeStep = scroller.scrollHeight;
+            scroller.scrollTo({ top: currentTop, behavior: 'auto' });
+            await waitForContentToSettle(scroller, preset, isStopped, () => {
+                setProgress(`Folio (${preset.label}): Waiting for chat part to load… (${capturedMap.size} blocks)`);
+            });
+            const allMounted = chatGPTAdapter.getMessages(document);
+            const allMountedKeys = allMounted.map((n) => stableNodeKey(n));
+            const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
+            setProgress(`Folio (${preset.label}): Capturing… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
+            // Capture ALL mounted nodes (not just viewport-clipped ones) so no turn gets jumped past,
+            // while dwelling extra on visible diagrams/tables/visualizations.
+            await captureNodeList(allMounted, allMountedKeys, true);
+            const heightAfterStep = scroller.scrollHeight;
+            const endTop = maxScroll();
+            // If ChatGPT dynamically grew the scrollHeight while loading this section,
+            // stay near the same area (or step conservatively) so newly loaded parts aren't skipped!
+            if (heightAfterStep > heightBeforeStep + 120) {
+                bottomChecks = 0;
+                if (currentTop === 0) {
+                    // Content was likely prepended at top; re-check top once before advancing
+                    currentTop = Math.min(endTop, Math.round(stepSize * 0.5));
+                    continue;
+                }
+            }
+            if (currentTop >= endTop - 4) {
+                bottomChecks++;
+                if (bottomChecks > preset.bottomRetries)
+                    break;
+                setProgress(`Folio (${preset.label}): Verifying end of chat… (${capturedMap.size} blocks)`);
+                await new Promise((r) => setTimeout(r, preset.bottomSettleMs));
+                await waitForContentToSettle(scroller, preset, isStopped, () => {
+                    setProgress(`Folio (${preset.label}): Waiting for remaining parts…`);
+                });
+                const newEndTop = maxScroll();
+                if (newEndTop > endTop + 40) {
+                    bottomChecks = 0;
+                    currentTop = Math.min(newEndTop, currentTop + stepSize);
+                    continue;
                 }
             }
             else {
-                const pct = maxScroll() > 0 ? Math.round((currentTop / maxScroll()) * 100) : 100;
-                setProgress(`Folio: Scanning… ${Math.min(100, pct)}% (${capturedMap.size} blocks)`);
+                bottomChecks = 0;
+                currentTop = Math.min(endTop, currentTop + stepSize);
             }
-            const endTop = maxScroll();
-            if (currentTop >= endTop)
-                break;
-            currentTop = Math.min(endTop, currentTop + stepSize);
         }
         if (cancelled) {
             throw new Error('Auto-capture cancelled.');
         }
+        // 3. Final sweep to catch anything that finished hydrating late
+        setProgress(`Folio (${preset.label}): Finalizing sweep… (${capturedMap.size} blocks)`);
+        const finalMounted = chatGPTAdapter.getMessages(document);
+        await captureNodeList(finalMounted, finalMounted.map((n) => stableNodeKey(n)), false);
         // Restore user's scroll position
         scroller.scrollTo({ top: originalScrollTop, behavior: 'auto' });
         const capturedMessages = orderedKeys
@@ -581,14 +866,7 @@ async function autoCaptureThread(mode) {
             messages: capturedMessages,
             pageArtifacts,
         };
-        await chrome.storage.local.set({ [captureId]: payload });
-        const openRes = await chrome.runtime.sendMessage({
-            type: 'OPEN_STUDIO',
-            captureId,
-        });
-        if (!openRes?.ok) {
-            throw new Error(openRes?.error || 'Could not open Folio Studio tab.');
-        }
+        await saveAndOpenStudio(payload);
         if (selectionMode) {
             setSelectionMode(false);
         }
@@ -605,6 +883,7 @@ async function autoCaptureThread(mode) {
     }
 }
 async function captureAndOpenStudio(mode, messageIds) {
+    assertExtensionContext();
     if (isExporting) {
         throw new Error('Capture already in progress');
     }
@@ -669,14 +948,7 @@ async function captureAndOpenStudio(mode, messageIds) {
             messages: capturedMessages,
             pageArtifacts,
         };
-        await chrome.storage.local.set({ [captureId]: payload });
-        const openRes = await chrome.runtime.sendMessage({
-            type: 'OPEN_STUDIO',
-            captureId,
-        });
-        if (!openRes?.ok) {
-            throw new Error(openRes?.error || 'Could not open Export Studio tab.');
-        }
+        await saveAndOpenStudio(payload);
         if (selectionMode) {
             setSelectionMode(false);
         }
@@ -714,7 +986,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return true;
     }
     if (message.type === 'AUTO_CAPTURE_THREAD') {
-        autoCaptureThread(message.mode)
+        autoCaptureThread(message.mode, message.speed)
             .then((res) => sendResponse({ ok: true, data: res }))
             .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         return true;

@@ -254,6 +254,7 @@ test('ChatGPTAdapter fallback detects main .markdown turns and bundled content.j
     window.__sent = [];
     window.chrome = {
       runtime: {
+        id: 'test-ext-id',
         onMessage: { addListener() {} },
         sendMessage: async (msg) => { window.__sent.push(msg); return { ok: true, data: [] }; }
       },
@@ -846,6 +847,152 @@ test('normalizer composites dark translucent cards, strips invisible light text,
     assert.match(report.html, /background(?:-color)?:\s*rgb\((5\d|6\d),\s*\1,\s*\1\)/);
     // foreignObject child keeps explicit text-align and color
     assert.match(report.html, /text-align:\s*center/);
+  } finally {
+    server.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('autoCaptureThread waits for lazy-loaded parts and spinners across slow/balanced/fast scroll stops', async () => {
+  const contentJs = readFileSync(resolve(buildDir, 'content.js'), 'utf8');
+  const overlayCss = readFileSync(resolve(buildDir, 'content/overlay.css'), 'utf8');
+
+  const lazyChatHtml = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    ${overlayCss}
+    body { margin: 0; }
+    #scroller { height: 320px; overflow-y: auto; }
+    .turn { min-height: 260px; padding: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="scroller">
+      <div id="thread">
+        <div class="turn" data-message-author-role="user" data-message-id="m1">
+          <div class="whitespace-pre-wrap">Start of long thread</div>
+        </div>
+        <div class="turn" data-message-author-role="assistant" data-message-id="m2">
+          <div class="markdown"><p>Second block already loaded.</p></div>
+        </div>
+        <div id="lazy-slot" class="turn" data-message-author-role="assistant" data-message-id="m3">
+          <div aria-busy="true">Loading...</div>
+        </div>
+        <div class="turn" style="height: 280px;"></div>
+      </div>
+    </div>
+  </main>
+  <pre id="auto-out"></pre>
+  <script>
+    const scroller = document.getElementById('scroller');
+    let hydratedMiddle = false;
+    let appendedBottom = false;
+
+    scroller.addEventListener('scroll', () => {
+      if (!hydratedMiddle && scroller.scrollTop > 100) {
+        hydratedMiddle = true;
+        setTimeout(() => {
+          const slot = document.getElementById('lazy-slot');
+          slot.innerHTML = '<div class="markdown"><p>Lazy-loaded third answer hydrated after wait.</p></div>';
+        }, 220);
+      }
+      if (!appendedBottom && scroller.scrollTop > 220) {
+        appendedBottom = true;
+        setTimeout(() => {
+          const m4 = document.createElement('div');
+          m4.className = 'turn';
+          m4.setAttribute('data-message-author-role', 'assistant');
+          m4.setAttribute('data-message-id', 'm4');
+          m4.innerHTML = '<div class="markdown"><p>Final bottom turn appended dynamically.</p></div>';
+          document.getElementById('thread').appendChild(m4);
+        }, 180);
+      }
+    });
+
+    window.__saved = {};
+    window.__listener = null;
+    window.chrome = {
+      runtime: {
+        id: 'test-ext-id',
+        onMessage: { addListener(fn) { window.__listener = fn; } },
+        sendMessage: async (msg) => ({ ok: true, data: msg.type === 'COLLECT_SANDBOX_FRAMES' ? [] : null })
+      },
+      storage: {
+        local: {
+          get: async () => ({ folio_scroll_speed: 'balanced' }),
+          set: async (obj) => { Object.assign(window.__saved, obj); }
+        }
+      }
+    };
+  </script>
+  <script>${contentJs.replace('if (!chatGPTAdapter.matches(window.location.href))', 'if (false)')}</script>
+  <script>
+    (async () => {
+      const result = await new Promise((resolve) => {
+        window.__listener({ type: 'AUTO_CAPTURE_THREAD', mode: 'all', speed: 'balanced' }, {}, resolve);
+      });
+      const entry = Object.values(window.__saved)[0];
+      document.getElementById('auto-out').textContent = JSON.stringify({
+        ok: result.ok,
+        count: entry?.messages?.length || 0,
+        ids: (entry?.messages || []).map((m) => m.id),
+        texts: (entry?.messages || []).map((m) => m.textPreview),
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(lazyChatHtml);
+  });
+
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const userDataDir = mkdtempSync('/tmp/gptext-chrome-auto-');
+
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/chromium',
+      [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--disable-breakpad',
+        `--user-data-dir=${userDataDir}`,
+        '--virtual-time-budget=20000',
+        '--dump-dom',
+        `http://127.0.0.1:${port}/`,
+      ],
+      {
+        env: {
+          ...process.env,
+          HOME: userDataDir,
+          XDG_CONFIG_HOME: userDataDir,
+          XDG_CACHE_HOME: userDataDir,
+        },
+      }
+    );
+    const match = stdout.match(/<pre id="auto-out">([\s\S]*?)<\/pre>/);
+    assert.ok(match && match[1], 'auto-capture harness must populate #auto-out');
+    const decoded = match[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    const report = JSON.parse(decoded);
+
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.ids, ['m1', 'm2', 'm3', 'm4']);
+    assert.match(report.texts[2], /Lazy-loaded third answer hydrated/);
+    assert.match(report.texts[3], /Final bottom turn appended dynamically/);
   } finally {
     server.close();
     rmSync(userDataDir, { recursive: true, force: true });

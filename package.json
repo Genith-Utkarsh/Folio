@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "description": "Folio — Export ChatGPT notes, math, tables, diagrams, and interactive visualizations to clean PDF, offline HTML, and Markdown.",
+  "license": "MIT",
+  "author": "Genith-Utkarsh",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Genith-Utkarsh/Folio.git"
+  },
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",

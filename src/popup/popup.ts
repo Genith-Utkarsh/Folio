@@ -1,4 +1,17 @@
-import type { RuntimeRequest, RuntimeResponse, SelectionItemSummary } from '../types/capture.js';
+import type {
+  RuntimeRequest,
+  RuntimeResponse,
+  ScrollSpeed,
+  SelectionItemSummary,
+} from '../types/capture.js';
+
+const SCROLL_SPEED_KEY = 'folio_scroll_speed';
+
+const SPEED_DESCRIPTIONS: Record<ScrollSpeed, string> = {
+  slow: 'Best for huge chats',
+  balanced: 'Wait + steady scroll',
+  fast: 'Quick capture',
+};
 
 interface ThreadSummaryData {
   title: string;
@@ -8,6 +21,7 @@ interface ThreadSummaryData {
 }
 
 const container = document.getElementById('app-content')!;
+let selectedSpeed: ScrollSpeed = 'balanced';
 
 function renderUnsupported(): void {
   container.innerHTML = `
@@ -60,6 +74,18 @@ function renderSupported(tabId: number, summary: ThreadSummaryData): void {
       </div>
     </div>
 
+    <div class="speed-card">
+      <div class="speed-header">
+        <span class="speed-label">Scroll Speed</span>
+        <span id="speed-hint" class="speed-hint">${SPEED_DESCRIPTIONS[selectedSpeed]}</span>
+      </div>
+      <div class="speed-pills" role="group" aria-label="Auto-scroll speed">
+        <button type="button" class="speed-pill${selectedSpeed === 'slow' ? ' is-active' : ''}" data-speed="slow">Slow</button>
+        <button type="button" class="speed-pill${selectedSpeed === 'balanced' ? ' is-active' : ''}" data-speed="balanced">Balanced</button>
+        <button type="button" class="speed-pill${selectedSpeed === 'fast' ? ' is-active' : ''}" data-speed="fast">Fast</button>
+      </div>
+    </div>
+
     <div class="actions">
       <button id="reload-auto-capture" class="btn btn-primary" type="button">
         <span>Refresh &amp; Auto-Capture All</span>
@@ -88,6 +114,21 @@ function renderSupported(tabId: number, summary: ThreadSummaryData): void {
   const titleEl = container.querySelector('.thread-title');
   if (titleEl) titleEl.textContent = summary.title;
 
+  const speedHintEl = container.querySelector('#speed-hint');
+  container.querySelectorAll<HTMLButtonElement>('.speed-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      const val = pill.dataset.speed;
+      if (val !== 'slow' && val !== 'balanced' && val !== 'fast') return;
+      selectedSpeed = val;
+      if (chrome.storage?.local) {
+        chrome.storage.local.set({ [SCROLL_SPEED_KEY]: val }).catch(() => {});
+      }
+      container.querySelectorAll('.speed-pill').forEach((p) => p.classList.remove('is-active'));
+      pill.classList.add('is-active');
+      if (speedHintEl) speedHintEl.textContent = SPEED_DESCRIPTIONS[val];
+    });
+  });
+
   const setBusy = (busy: boolean) => {
     container.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
       b.disabled = busy;
@@ -102,6 +143,7 @@ function renderSupported(tabId: number, summary: ThreadSummaryData): void {
         type: 'RELOAD_AND_AUTO_CAPTURE',
         tabId,
         mode: 'all',
+        speed: selectedSpeed,
       });
       window.close();
     } catch (err) {
@@ -113,7 +155,11 @@ function renderSupported(tabId: number, summary: ThreadSummaryData): void {
   document.getElementById('auto-capture-assistant')?.addEventListener('click', async () => {
     try {
       setBusy(true);
-      sendToTab(tabId, { type: 'AUTO_CAPTURE_THREAD', mode: 'assistant' }).catch(() => {});
+      sendToTab(tabId, {
+        type: 'AUTO_CAPTURE_THREAD',
+        mode: 'assistant',
+        speed: selectedSpeed,
+      }).catch(() => {});
       window.close();
     } catch (err) {
       setBusy(false);
@@ -124,7 +170,11 @@ function renderSupported(tabId: number, summary: ThreadSummaryData): void {
   document.getElementById('auto-capture-current')?.addEventListener('click', async () => {
     try {
       setBusy(true);
-      sendToTab(tabId, { type: 'AUTO_CAPTURE_THREAD', mode: 'all' }).catch(() => {});
+      sendToTab(tabId, {
+        type: 'AUTO_CAPTURE_THREAD',
+        mode: 'all',
+        speed: selectedSpeed,
+      }).catch(() => {});
       window.close();
     } catch (err) {
       setBusy(false);
@@ -169,6 +219,20 @@ async function ensureContentScriptAndSummarize(tabId: number): Promise<ThreadSum
 }
 
 async function init(): Promise<void> {
+  try {
+    if (chrome.storage?.local) {
+      const stored = await chrome.storage.local.get<{ [SCROLL_SPEED_KEY]?: ScrollSpeed }>(
+        SCROLL_SPEED_KEY
+      );
+      const val = stored[SCROLL_SPEED_KEY];
+      if (val === 'slow' || val === 'balanced' || val === 'fast') {
+        selectedSpeed = val;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const url = tab?.url || '';
   const isChatGpt = /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i.test(url);

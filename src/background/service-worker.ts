@@ -1,4 +1,4 @@
-import type { CapturedArtifact, RuntimeRequest, RuntimeResponse } from '../types/capture.js';
+import type { CapturedArtifact, RuntimeRequest, RuntimeResponse, ScrollSpeed } from '../types/capture.js';
 
 const STORAGE_INDEX_KEY = 'gptext_capture_index';
 const MAX_STORED_CAPTURES = 5;
@@ -181,7 +181,11 @@ async function fetchFrameHtml(url: string): Promise<string | null> {
   }
 }
 
-async function reloadAndAutoCapture(tabId: number, mode: 'all' | 'assistant'): Promise<void> {
+async function reloadAndAutoCapture(
+  tabId: number,
+  mode: 'all' | 'assistant',
+  speed: ScrollSpeed = 'balanced'
+): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(() => {
       chrome.tabs.onUpdated.removeListener(listener);
@@ -217,6 +221,7 @@ async function reloadAndAutoCapture(tabId: number, mode: 'all' | 'assistant'): P
       const res = await chrome.tabs.sendMessage<RuntimeRequest, RuntimeResponse>(tabId, {
         type: 'AUTO_CAPTURE_THREAD',
         mode,
+        speed,
       });
       if (res?.ok) return;
     } catch {
@@ -261,7 +266,23 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'RELOAD_AND_AUTO_CAPTURE') {
-      reloadAndAutoCapture(message.tabId, message.mode)
+      reloadAndAutoCapture(message.tabId, message.mode, message.speed || 'balanced')
+        .then(() => sendResponse({ ok: true }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.type === 'SAVE_AND_OPEN_STUDIO') {
+      const { captureId } = message.payload;
+      chrome.storage.local
+        .set({ [captureId]: message.payload })
+        .then(() => pruneOldCaptures(captureId))
+        .then(() => {
+          const url = chrome.runtime.getURL(
+            `studio/export.html?captureId=${encodeURIComponent(captureId)}`
+          );
+          return chrome.tabs.create({ url, active: true });
+        })
         .then(() => sendResponse({ ok: true }))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true;

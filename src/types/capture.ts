@@ -2,6 +2,8 @@ export type PlatformId = 'chatgpt';
 
 export type MessageRole = 'user' | 'assistant' | 'system';
 
+export type ScrollSpeed = 'slow' | 'balanced' | 'fast';
+
 export interface CapturedArtifact {
   id: string;
   title: string;
@@ -62,11 +64,12 @@ export type RuntimeRequest =
   | { type: 'GET_THREAD_SUMMARY' }
   | { type: 'TOGGLE_SELECTION_MODE'; enabled?: boolean }
   | { type: 'CAPTURE_MESSAGES'; messageIds?: string[]; mode: 'all' | 'assistant' | 'selected' }
-  | { type: 'AUTO_CAPTURE_THREAD'; mode: 'all' | 'assistant' }
-  | { type: 'RELOAD_AND_AUTO_CAPTURE'; tabId: number; mode: 'all' | 'assistant' }
+  | { type: 'AUTO_CAPTURE_THREAD'; mode: 'all' | 'assistant'; speed?: ScrollSpeed }
+  | { type: 'RELOAD_AND_AUTO_CAPTURE'; tabId: number; mode: 'all' | 'assistant'; speed?: ScrollSpeed }
   | { type: 'COLLECT_SANDBOX_FRAMES'; tabId?: number }
   | { type: 'FETCH_FRAME_HTML'; url: string }
   | { type: 'CAPTURE_VISIBLE_TAB' }
+  | { type: 'SAVE_AND_OPEN_STUDIO'; payload: CapturedThread }
   | { type: 'OPEN_STUDIO'; captureId: string };
 
 export interface RuntimeResponse<T = unknown> {

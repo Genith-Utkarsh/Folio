@@ -56,6 +56,18 @@ test('manifest.json is valid MV3 and all referenced assets exist', () => {
 
   const contentBundle = readFileSync(resolve(buildDir, 'content.js'), 'utf8');
   assert.equal(/^\s*(import|export)\s/m.test(contentBundle), false, 'content.js must be self-contained');
+  assert.match(contentBundle, /SCROLL_PRESETS/);
+  assert.match(contentBundle, /waitForContentToSettle/);
+  assert.match(contentBundle, /saveAndOpenStudio/);
+  assert.match(contentBundle, /Folio was reloaded/);
+
+  const swJs = readFileSync(resolve(buildDir, 'dist/background/service-worker.js'), 'utf8');
+  assert.match(swJs, /SAVE_AND_OPEN_STUDIO/);
+
+  const popupJs = readFileSync(resolve(buildDir, 'dist/popup/popup.js'), 'utf8');
+  assert.match(popupJs, /data-speed="slow"/);
+  assert.match(popupJs, /data-speed="balanced"/);
+  assert.match(popupJs, /data-speed="fast"/);
 });
 
 test('html exporter helpers escape HTML, slugify filenames, and include print CSS', async () => {
