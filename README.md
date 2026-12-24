@@ -1,170 +1,291 @@
-<<<<<<< HEAD
-Folio is a lightweight exporter built for turning long, multi-format AI chats into structured, portable files. Unlike standard copy-paste or plain-text scrapers that break layouts and drop media, Folio preserves the complete context of your thread—keeping syntax-highlighted code, rendered diagrams, and visual outputs intact.
-
-Key Highlights:
-
-Full-Fidelity Capture: Exports text, code blocks, diagrams, and embedded visuals together without formatting loss.
-=======
 # Folio
 
+**Turn AI conversations into documents worth keeping.**
+
+Folio is a local-first, open-source browser extension that captures ChatGPT conversations and turns them into clean, editable, portable documents. Unlike ordinary copy-and-paste workflows, Folio is designed to preserve the rich content in AI conversations: code, mathematical equations, tables, diagrams, charts, and visualizations.
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/Genith-Utkarsh/Folio?style=flat&color=0ea5e9)](https://github.com/Genith-Utkarsh/Folio/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/Genith-Utkarsh/Folio?style=flat&color=10b981)](https://github.com/Genith-Utkarsh/Folio/network/members)
-[![GitHub issues](https://img.shields.io/github/issues/Genith-Utkarsh/Folio?style=flat&color=e07a5f)](https://github.com/Genith-Utkarsh/Folio/issues)
-[![Last commit](https://img.shields.io/github/last-commit/Genith-Utkarsh/Folio?style=flat&color=6366f1)](https://github.com/Genith-Utkarsh/Folio/commits/main)
+[![Version](https://img.shields.io/badge/version-0.1.0-0ea5e9.svg)](CHANGELOG.md)
+[![GitHub stars](https://img.shields.io/github/stars/Genith-Utkarsh/Folio?style=flat)](https://github.com/Genith-Utkarsh/Folio/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/Genith-Utkarsh/Folio?style=flat)](https://github.com/Genith-Utkarsh/Folio/forks)
+[![Last commit](https://img.shields.io/github/last-commit/Genith-Utkarsh/Folio)](https://github.com/Genith-Utkarsh/Folio/commits/main)
 
-**Folio** is a local, zero-backend Chrome Manifest V3 extension that turns long ChatGPT conversations—including code blocks, math equations, tables, SVG/Mermaid diagrams, `<canvas>` charts, and interactive visualizations—into portable **PDF**, **self-contained offline HTML**, and **Markdown** documents inside a Crayon Sketchbook studio.
->>>>>>> 1ef2488 (added  Detailed Installation & Documentation)
-
-Clean Output Formats: Saves conversations into structured Markdown, PDF, or portable archives ready for your notes or documentation.
-
-<<<<<<< HEAD
-Zero-Friction Workflow: Designed to capture an entire thread cleanly in a single click.
-=======
-## Features
-
-- **Smart Auto-Scroll Capture:** Scrolls top-to-bottom on long, lazy-loading ChatGPT conversations with **Slow**, **Balanced**, and **Fast** speed presets, `MutationObserver` settle detection, spinner/skeleton waiting, and top/bottom `scrollHeight` verification.
-- **Rich Content & Visualization Preservation:**
-  - Inline `<svg>` diagrams (including `<foreignObject>` HTML labels for Mermaid/flowcharts) with computed-style inlining and automatic dark-surface contrast protection.
-  - `<canvas>` visualizations snapshotted to PNG (with visible-tab region screenshot fallback for blank/WebGL canvases).
-  - Sandboxed `<iframe>` / `blob:` / Canvas side-panel artifact extraction preserving inline/CDN scripts where possible, plus static print fallback snapshots for PDF.
-  - Styled CSS grid/flex widgets, comparison cards, and ARIA tables preserved with alpha-composited dark-mode backgrounds.
-  - KaTeX math normalized to native Chromium MathML for PDF/HTML and recovered as LaTeX (`$...$` / `$$...$$`) in Markdown.
-  - Code blocks cleaned of copy buttons/headers while retaining `data-lang` language labels.
-- **Folio Studio:**
-  - 5 Crayon Sketchbook themes: **Warm Sketchbook**, **Mint Notebook**, **Lavender Sketch**, **Peach & Honey**, and **Chalkboard (Dark)**.
-  - Reading zoom controls (`75%`–`160%`), live `contentEditable` note editing, per-section removal, and custom font upload (`.ttf` / `.otf` / `.woff2`) embedded into exports.
-  - Multiple export formats: **Save PDF**, **Download HTML** (single offline file with built-in theme switcher), **Download Markdown**, and **Copy Markdown**.
-- **Privacy-First & Local:** Zero external servers or third-party runtime dependencies. Everything runs directly in your browser using `chrome.storage.local` (`unlimitedStorage`).
+[Installation](#installation) · [Usage](#usage) · [Example output](#example-output) · [Contributing](#contributing) · [Report a bug](https://github.com/Genith-Utkarsh/Folio/issues)
 
 ---
+
+## Why Folio?
+
+AI conversations often contain more than just text. A single thread may include programming examples, interactive charts, mathematical derivations, study material, or engineering diagrams. Copying that conversation into an ordinary document can lose formatting, visuals, and useful context.
+
+Folio makes it easier to keep that material in a reusable format, without requiring a separate Folio account, hosted backend, or API key.
+
+| Use case | What Folio helps you do |
+| --- | --- |
+| Students | Turn explanations, equations, and practice questions into revision notes. |
+| Developers | Preserve technical discussions, code snippets, and architecture diagrams. |
+| Researchers and writers | Archive selected conversations and organize them into portable documents. |
+| Educators | Prepare editable learning material from AI-assisted discussions. |
+
+## Features
+
+### Intelligent conversation capture
+
+- Capture a full ChatGPT conversation, only assistant responses, or individually selected messages.
+- Automatically scroll through long, lazy-loaded conversations.
+- Choose **Slow**, **Balanced**, or **Fast** capture presets.
+- Wait for DOM changes, loading indicators, and visual content before continuing.
+- Use history re-checks and a final DOM sweep to reduce missing content.
+
+### Rich content preservation
+
+| Content | Capture strategy |
+| --- | --- |
+| Text and headings | Structured document content |
+| Code blocks | Code formatting and language labels |
+| Equations | MathML for HTML/PDF and LaTeX where available for Markdown |
+| Tables | Structured rows and columns, including supported ARIA tables |
+| SVG and Mermaid diagrams | Inline SVG with computed styling and contrast adjustments |
+| Canvas charts | PNG snapshots, with screenshot fallback where possible |
+| Interactive artifacts | Sandboxed iframe content where available, or static snapshots |
+| Visual cards and widgets | Supported grid/flex layouts and background styles |
+
+Capture fidelity depends on the source conversation and browser access. Some interactive or remotely hosted visuals may fall back to static images.
+
+### Folio Studio
+
+Review and customize captured content before exporting:
+
+- Edit the document title and notes.
+- Remove individual sections.
+- Adjust reading zoom from 75% to 160%.
+- Choose from five Crayon Sketchbook themes:
+  - Warm Sketchbook
+  - Mint Notebook
+  - Lavender Sketch
+  - Peach & Honey
+  - Chalkboard (Dark)
+- Upload a custom local font (TTF, OTF, WOFF, or WOFF2).
+
+### Export formats
+
+| Format | Best for | Notes |
+| --- | --- | --- |
+| PDF | Printing, sharing, and revision | Uses the browser's print-to-PDF workflow. |
+| HTML | Rich, portable documents | Packages supported content in a standalone HTML file; some interactive artifacts may still need network access. |
+| Markdown | GitHub, notes, and documentation | Includes structured text, fenced code blocks, tables, and supported math. |
+
+Markdown can also be copied directly from the Studio.
 
 ## Installation
 
-### Prerequisites
+Folio is currently an early-stage extension distributed through this repository. Install it as an unpacked extension.
 
-- **Chromium-based browser:** Google Chrome, Microsoft Edge, Brave, or Arc (Manifest V3 support)
-- **Node.js:** v20 or later (`node -v`)
-- **TypeScript compiler (`tsc`):** Available globally (`npm install -g typescript`)
+### Option 1: Use the included build
 
-### Build & Load Unpacked
+1. Clone or download the repository from GitHub.
+2. Open the extensions page:
+   - Chrome, Brave, or Arc: `chrome://extensions`
+   - Microsoft Edge: `edge://extensions`
+3. Enable **Developer mode**.
+4. Select **Load unpacked**.
+5. Choose the repository's `build/` directory.
+6. Open or refresh a ChatGPT conversation.
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/Genith-Utkarsh/Folio.git
-   cd Folio
-   ```
+The checked-in build is useful for trying Folio directly. To ensure you are using the latest source, rebuild it using Option 2.
 
-2. **Check prerequisites:**
-   ```bash
-   node -v
-   tsc -v
-   ```
-   If `tsc` is not installed yet:
-   ```bash
-   npm install -g typescript
-   ```
+### Option 2: Build from source
 
-3. **Build the extension:**
-   ```bash
-   npm run build
-   ```
-   This compiles TypeScript, bundles the self-contained content script (`build/content.js`), generates extension icons, and copies all assets into `build/`.
+**Prerequisites**
 
-4. **Load into Chrome / Edge / Brave / Arc:**
-   - Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
-   - Enable **Developer mode** (top-right toggle).
-   - Click **Load unpacked**.
-   - Select the `build/` folder inside your cloned `Folio` directory.
+- Chromium-based browser with Manifest V3 support.
+- Node.js 20 or later.
+- TypeScript compiler available as `tsc`.
 
-5. **Updating after pulling new changes:**
-   - Run `npm run build`.
-   - Click the **Reload** icon on **Folio** in `chrome://extensions`.
-   - Refresh any already-open `chatgpt.com` tab (`Ctrl+R` / `Cmd+R`) so the updated content script attaches cleanly.
+```bash
+git clone https://github.com/Genith-Utkarsh/Folio.git
+cd Folio
 
----
+# Install the compiler if tsc is not already available
+npm install -g typescript
+
+# Compile and bundle the extension
+npm run build
+```
+
+Load the generated `build/` folder as an unpacked extension using the steps above.
+
+### Updating Folio
+
+```bash
+git pull --ff-only
+npm run build
+```
+
+Reload Folio from the browser's extensions page, then refresh any previously opened ChatGPT tabs.
 
 ## Usage
 
-1. Open a conversation on `chatgpt.com` (or `chat.openai.com`).
-2. Click the **Folio** icon in your browser toolbar (or click **Folio • Export** at the bottom-right of the chat).
-3. Choose a **Scroll Speed** preset:
-   - **Slow** — Best for very long chats, slow connections, or heavy diagrams/tables (high overlap, longer load waits).
-   - **Balanced** *(default)* — Steady scrolling with DOM-settle and visual dwell waiting.
-   - **Fast** — Quick capture for shorter or already-loaded conversations.
-4. Pick a capture mode:
-   - **Refresh & Auto-Capture All** — Reloads the tab, waits for hydration, scrolls top-to-bottom capturing every block, and opens **Folio Studio**.
-   - **Auto-Capture AI Answers** — Same smart auto-scroll, keeping only ChatGPT's replies.
-   - **Auto-Capture Full Chat (No Refresh)** — Scrolls and captures the current page without reloading.
-   - **Pick Specific Messages** — Displays checkboxes on individual turns so you can cherry-pick blocks before exporting.
-5. In **Folio Studio**:
-   - Edit the document title, toggle **Edit Notes** to tweak text directly, adjust **Zoom (`−` / `+`)**, switch between the 5 Crayon themes, optionally upload a custom `.ttf`/`.otf`/`.woff2` font via **+ Font**, and export:
-     - **Save PDF** — Uses print-optimized A4 layout (enable **Background graphics** under *More settings* in Chrome's print dialog to include pastel card fills and dark diagram frames).
-     - **HTML** — Downloads a standalone offline `.html` file with theme switcher and embedded/inline visualizations.
-     - **Markdown / Copy MD** — Exports clean GitHub-Flavored Markdown with tables, fenced code blocks, and LaTeX math.
+### 1. Capture a conversation
 
----
+Open a conversation on `chatgpt.com` or `chat.openai.com`. Click the Folio toolbar icon or the **Folio • Export** button on the chat page.
 
-## Example Output
+Select one of the available capture modes:
 
-See [`examples/neet-moleconcept.md`](examples/neet-moleconcept.md) for a real multi-section Markdown export generated with Folio (including structured study rounds, 125 practice questions, and captured artifact sections).
+| Mode | Description |
+| --- | --- |
+| Refresh & Auto-Capture All | Refreshes the page and captures the full conversation with auto-scroll. |
+| Auto-Capture AI Answers | Captures only assistant responses. |
+| Auto-Capture Full Chat (No Refresh) | Captures the current conversation without reloading. |
+| Pick Specific Messages | Selects individual turns before capture. |
 
----
+For long conversations with many diagrams or late-loading messages, use the **Slow** preset. For ordinary chats, start with **Balanced**.
 
-## Development & Testing
+### 2. Customize in Folio Studio
+
+Review the captured messages, correct the document title, remove unwanted sections, or use **Edit Notes** to edit the content. Choose a theme, font, and zoom level that suit the document.
+
+### 3. Export
+
+- **Save PDF:** Opens the browser's print dialog. Choose **Save as PDF**. Enable **Background graphics** if you want the theme colors and diagram backgrounds included.
+- **HTML:** Downloads a portable HTML document with the supported embedded visuals and theme switcher.
+- **Markdown:** Downloads structured Markdown. Use **Copy MD** to copy it directly to the clipboard.
+
+## Example output
+
+Explore a sample of Folio's Markdown output:
+
+**[NEET Mole Concept — exported study notes](examples/neet-moleconcept.md)**
+
+This example demonstrates a multi-section study conversation, practice questions, and captured visualization sections. It is intended to show the export structure and formatting.
+
+## How it works
+
+```
+ChatGPT conversation
+        |
+        v
+DOM adapter + auto-scroll capture
+        |
+        v
+Content normalization
+(text, code, math, tables, visuals)
+        |
+        v
+Local capture storage
+        |
+        v
+Folio Studio
+        |
+        +--------+--------+
+        |        |        |
+       PDF      HTML    Markdown
+```
+
+Folio is written in TypeScript and JavaScript using Chrome's Manifest V3 extension APIs. A site-specific adapter identifies conversation content, the capture engine collects it, and the normalizer prepares rich content for the exporters.
+
+### Project structure
+
+```text
+Folio/
+├── public/manifest.json       # Browser extension manifest
+├── scripts/build.mjs          # TypeScript compilation, bundling, icons
+├── src/
+│   ├── adapters/              # ChatGPT DOM adapter
+│   ├── background/            # Capture coordination and storage handoff
+│   ├── content/               # Auto-scroll and in-page capture UI
+│   ├── core/                  # Rich content normalization
+│   ├── exporters/             # HTML and Markdown generation
+│   ├── popup/                 # Extension toolbar interface
+│   ├── studio/                # Editing, preview, and export interface
+│   └── types/                 # Shared TypeScript types
+├── tests/                     # Unit and Chromium DOM integration tests
+├── examples/                  # Example exported documents
+├── build/                     # Generated browser extension
+├── CONTRIBUTING.md
+├── CHANGELOG.md
+└── LICENSE
+```
+
+## Privacy and browser permissions
+
+Folio processes conversations in the browser and does not require a Folio-operated server. Its local-first architecture is intended to keep the capture and editing workflow on your device.
+
+- Captures are stored in `chrome.storage.local`; the background worker retains up to five recent captures.
+- The extension requests storage, active-tab, tab, scripting, and supported host permissions for capture, screenshots, and export coordination.
+- Some images, frames, or interactive visualizations may require requests to their original hosts, including authenticated resources where supported.
+- Exported HTML may contain links, iframes, or scripts originating from captured content. Do not assume every export is completely offline or safe to open from an untrusted source.
+- Review exports before sharing, particularly when conversations contain personal, confidential, or account-related information.
+
+## Development and testing
 
 ```bash
-# Type-check TypeScript sources
 npm run typecheck
-
-# Build unpacked extension into build/
 npm run build
-
-# Build and run unit + headless Chromium DOM integration tests
 npm test
 ```
 
-### Project Layout
+The test suite includes manifest and bundle checks, exporter helper tests, and headless Chromium DOM integration tests for different conversation layouts and visual types.
 
-```text
-├── public/manifest.json           # Chrome Manifest V3 manifest
-├── scripts/build.mjs              # Build, PNG icon generator, and content script bundler
-├── src/
-│   ├── adapters/chatgpt.ts        # Multi-tier & App Shell ChatGPT DOM adapter
-│   ├── background/service-worker.ts  # Reload orchestrator, frame scraper, storage handoff
-│   ├── content/                   # In-page overlay, auto-scroll engine, selection toolbar
-│   ├── core/normalizer.ts         # SVG/Canvas/Math/Code/Widget/Image normalizer
-│   ├── exporters/                 # HTML (with 5 Crayon themes) & Markdown exporters
-│   ├── popup/                     # Toolbar popup UI & speed presets
-│   ├── studio/                    # Folio Studio preview, zoom, edit & export UI
-│   └── types/                     # Shared TypeScript & Chrome API declarations
-├── tests/                         # Manifest/unit tests + Chromium DOM integration tests
-└── examples/                      # Real exported sample output
-```
+The current integration test suite expects Chromium at `/usr/bin/chromium`. Install Chromium or adjust that path for your development environment if necessary.
 
----
+## Current status and limitations
+
+Folio is at **v0.1.0**, an early development version.
+
+- ChatGPT is the currently supported conversation platform.
+- Changes to ChatGPT's interface can affect capture behavior.
+- Some very long conversations, protected media, or complex artifacts may not capture completely.
+- HTML exports support offline viewing of embedded content; remote resources and interactive artifacts may need network access.
+- PDF fidelity depends on browser print settings.
+- Browser compatibility beyond the tested development environment is not guaranteed.
+
+## Roadmap
+
+The following are proposed improvements, not currently shipped features:
+
+- [ ] Expand capture reliability across changing ChatGPT layouts.
+- [ ] Add a safer static HTML export mode and stricter artifact isolation.
+- [ ] Add a clear-capture-data option and improve privacy controls.
+- [ ] Automate builds and tests with GitHub Actions.
+- [ ] Make the test and build toolchain more reproducible.
+- [ ] Publish packaged, versioned extension releases.
+- [ ] Explore additional conversation adapters, such as Claude and Gemini.
+
+Suggestions and feedback are welcome.
 
 ## Troubleshooting
 
-- **`Folio was reloaded — please refresh this ChatGPT tab (Ctrl+R)`:** Expected after reloading the extension in `chrome://extensions` while a ChatGPT tab was already open. Refresh the tab once and re-run capture.
-- **Missing parts on very long chats:** Switch **Scroll Speed** to **Slow** and use **Refresh & Auto-Capture All** so Folio waits longer for lazy-loaded turns and spinners.
-- **PDF missing pastel colors or dark SVG boxes:** In the browser's Print / Save as PDF dialog, expand **More settings** and check **Background graphics**.
-- **Using a custom font:** Click **+ Font** in Folio Studio and select any local `.ttf`, `.otf`, `.woff`, or `.woff2` file. It is saved in `chrome.storage.local` and embedded into standalone HTML exports.
+| Problem | What to try |
+| --- | --- |
+| Folio reports that the extension was reloaded | Refresh the ChatGPT tab and retry. |
+| Some messages are missing | Switch to Slow capture and try Refresh & Auto-Capture All. |
+| PDF loses theme backgrounds | Enable Background graphics in the browser's print dialog. |
+| A visualization is not interactive in HTML | Check whether it requires network access or was captured as a static fallback. |
+| TypeScript compiler not found | Install TypeScript and verify that `tsc -v` runs. |
+| Chromium integration tests fail to launch | Check that Chromium is installed at the expected executable path. |
 
----
+## Contributing
 
-## Status, Adoption & Feedback
+Folio is maintained in the open. Bug reports, documentation fixes, compatibility improvements, and test contributions are all welcome.
 
-Folio is currently at **`v0.1.0`** (early release under active development). Real-world repository metrics (stars, forks, issues, and commit activity) are tracked live in the badges at the top of this README.
+1. Check [existing issues](https://github.com/Genith-Utkarsh/Folio/issues) before opening a new one.
+2. Fork the repository and create a focused feature or fix branch.
+3. Run the type check and tests.
+4. Open a pull request describing the problem, the change, and how you verified it.
 
-If you use Folio for study notes or engineering docs:
-- Star the repo on [GitHub](https://github.com/Genith-Utkarsh/Folio) if it helps your workflow.
-- Open an [Issue](https://github.com/Genith-Utkarsh/Folio/issues) for bugs, ChatGPT DOM changes, or platform requests (Claude / Gemini adapters are planned).
-- Share feedback or contribute improvements — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 
----
+When reporting capture bugs, include your browser version, capture mode, scroll preset, export format, and reproduction steps. Remove private conversation data from any screenshots or debug output before sharing.
 
 ## License
 
-Released under the [MIT License](LICENSE). Copyright © 2026 Genith-Utkarsh.
->>>>>>> 1ef2488 (added  Detailed Installation & Documentation)
+Folio is available under the [MIT License](LICENSE).
+
+Copyright © 2026 Genith-Utkarsh.
+
+Folio is an independent open-source project and is not affiliated with or endorsed by OpenAI.
+
+---
+
+Maintained by [Utkarsh](https://github.com/Genith-Utkarsh). If Folio is useful to you, consider sharing feedback or contributing to its development.
